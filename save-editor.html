@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Retro Bowl Save Editor</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #101916;
+      --panel: #19231e;
+      --panel-2: #202d26;
+      --line: #35463b;
+      --text: #eff7e9;
+      --muted: #a8b9a9;
+      --lime: #b7e56a;
+      --orange: #ffc46a;
+      --danger: #ff8b7b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(ellipse at 50% -20%, #2c4335 0, var(--bg) 58%);
+      color: var(--text);
+      font: 15px/1.45 system-ui, -apple-system, Segoe UI, sans-serif;
+    }
+    button, input, select { font: inherit; }
+    button, .file-button {
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: var(--panel-2);
+      color: var(--text);
+      padding: 10px 14px;
+      cursor: pointer;
+      transition: border-color .15s, background .15s, transform .15s;
+    }
+    button:hover, .file-button:hover { border-color: var(--lime); background: #29392e; }
+    button:active { transform: translateY(1px); }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    .primary { background: var(--lime); color: #172015; border-color: var(--lime); font-weight: 750; }
+    .primary:hover { background: #caf28a; }
+    .page { max-width: 1180px; margin: 0 auto; padding: 26px 22px 64px; }
+    header { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; margin-bottom: 22px; }
+    .eyebrow { margin: 0 0 5px; color: var(--lime); text-transform: uppercase; letter-spacing: .16em; font-size: 11px; font-weight: 800; }
+    h1 { margin: 0; font-size: clamp(28px, 4vw, 42px); letter-spacing: -.04em; line-height: 1.05; }
+    .subhead { margin: 9px 0 0; color: var(--muted); max-width: 630px; }
+    .local-note { color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .toolbar { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding: 12px; margin: 0 -12px 16px; border: 1px solid var(--line); border-radius: 13px; background: rgba(16,25,22,.94); backdrop-filter: blur(12px); }
+    .toolbar .spacer { flex: 1; }
+    .file-button { display: inline-flex; align-items: center; gap: 8px; font-weight: 650; }
+    #fileInput { display: none; }
+    .status { min-width: 150px; color: var(--muted); font-size: 13px; }
+    .status strong { color: var(--text); }
+    .summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 0 13px; color: var(--muted); }
+    .summary strong { color: var(--text); }
+    .search { width: min(100%, 280px); padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; outline: none; background: var(--panel); color: var(--text); }
+    .search:focus, input:focus, select:focus { border-color: var(--lime); outline: 2px solid rgba(183,229,106,.17); }
+    .empty { padding: 54px 22px; text-align: center; border: 1px dashed #4a5b4f; border-radius: 15px; color: var(--muted); background: rgba(25,35,30,.55); }
+    .empty strong { display: block; color: var(--text); font-size: 18px; margin-bottom: 8px; }
+    .players { display: grid; gap: 14px; }
+    .player-card { border: 1px solid var(--line); background: linear-gradient(145deg, rgba(32,45,38,.97), rgba(24,34,29,.98)); border-radius: 14px; overflow: hidden; box-shadow: 0 12px 30px rgba(0,0,0,.12); }
+    .player-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 15px 17px; border-bottom: 1px solid var(--line); }
+    .identity { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .jersey { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: #2d4535; color: var(--lime); font-weight: 850; font-size: 12px; flex: 0 0 auto; }
+    .player-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; font-weight: 750; }
+    .player-meta { color: var(--muted); font-size: 12px; }
+    .player-body { display: grid; grid-template-columns: minmax(235px, .75fr) minmax(390px, 1.25fr); gap: 20px; padding: 17px; }
+    .section-label { margin: 0 0 10px; color: var(--muted); text-transform: uppercase; font-size: 10px; font-weight: 800; letter-spacing: .13em; }
+    .identity-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .field { display: grid; gap: 5px; min-width: 0; }
+    .field label, .field-label { color: #c5d2c5; font-size: 12px; }
+    .field input, .field select, .advanced input {
+      width: 100%; min-width: 0; border: 1px solid #435448; border-radius: 7px; padding: 8px 9px; background: #111a15; color: var(--text);
+    }
+    .stats { display: grid; grid-template-columns: repeat(4, minmax(75px, 1fr)); gap: 10px; }
+    .stats .field input { font-weight: 700; }
+    .meters { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+    .advanced { border-top: 1px solid var(--line); padding: 0 17px 15px; }
+    .advanced summary { padding: 12px 0 0; cursor: pointer; color: var(--muted); font-size: 13px; font-weight: 650; }
+    .advanced-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 9px; padding-top: 13px; }
+    .advanced .field input { font-size: 12px; }
+    .message { display: none; padding: 10px 13px; margin-bottom: 14px; border-radius: 9px; background: #352624; color: #ffd4cd; border: 1px solid #754c46; }
+    .message.show { display: block; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 99px; background: #26372b; color: var(--lime); font-size: 11px; font-weight: 700; }
+    @media (max-width: 760px) {
+      .page { padding: 20px 13px 45px; }
+      header { display: block; }
+      .local-note { display: block; margin-top: 12px; }
+      .toolbar { position: static; margin-inline: 0; }
+      .toolbar .spacer { display: none; }
+      .player-body { grid-template-columns: 1fr; }
+      .stats { grid-template-columns: repeat(2, minmax(90px, 1fr)); }
+      .summary { align-items: flex-start; flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header>
+      <div>
+        <p class="eyebrow">Retro Bowl · Save tools</p>
+        <h1>Roster Editor</h1>
+        <p class="subhead">Edit player ratings and positions in your save, then export a revised INI file.</p>
+      </div>
+      <div class="local-note">Runs in this browser. Your save file stays on your device.</div>
+    </header>
+
+    <section class="toolbar" aria-label="Save editor actions">
+      <label class="file-button" for="fileInput">⤒ Load save file</label>
+      <input id="fileInput" type="file" accept=".ini,.txt,text/plain">
+      <button id="maxSkills" disabled>Max all skills</button>
+      <button id="maxMorale" disabled>Max morale</button>
+      <button id="maxCondition" disabled>Max condition</button>
+      <button id="maxGrades" disabled>Max player grades</button>
+      <button id="resetInjuries" disabled>Reset injuries</button>
+      <span class="spacer"></span>
+      <span id="status" class="status">No save loaded</span>
+      <button id="export" class="primary" disabled>Export edited save</button>
+    </section>
+
+    <div id="message" class="message" role="alert"></div>
+    <section id="workspace" hidden>
+      <div class="summary">
+        <div><strong id="playerCount">0 players</strong> · <span id="changeCount">No edits yet</span></div>
+        <input id="search" class="search" type="search" placeholder="Filter by name or position" aria-label="Filter players">
+      </div>
+      <div id="players" class="players"></div>
+    </section>
+    <section id="empty" class="empty">
+      <strong>Open your save file to begin</strong>
+      Choose `savedata.ini` or `savedata2.ini`. The editor reads `roster_N` records and keeps the rest of the file intact.
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      'use strict';
+
+      const editableStats = ['speed', 'strength', 'skill', 'stamina'];
+      const coreKeys = new Set(['position', 'speed', 'strength', 'skill', 'stamina', 'fname', 'lname']);
+      const positions = [
+        [1, 'Quarterback (QB)'], [2, 'Running Back (RB)'], [3, 'Tight End (TE)'],
+        [4, 'Wide Receiver (WR)'], [5, 'Offensive Lineman (OL)'], [6, 'Defensive Lineman (DL)'],
+        [7, 'Linebacker (LB)'], [8, 'Defensive Back (DB, code 8)'], [9, 'Defensive Back (DB, code 9)'],
+        [10, 'Kicker (K)']
+      ];
+      const textEncoder = new TextEncoder();
+      const textDecoder = new TextDecoder('utf-8');
+      const $ = id => document.getElementById(id);
+      const state = { records: [], lines: [], newline: '\n', finalNewline: true, fileName: 'savedata.ini', dirty: new Set() };
+
+      function setMessage(text) {
+        const box = $('message');
+        box.textContent = text || '';
+        box.classList.toggle('show', Boolean(text));
+      }
+
+      function readI32(view, offset) { return view.getInt32(offset, true); }
+      function parseRecord(id, hex) {
+        if (!hex || hex.length % 2 || !/^[0-9a-f]+$/i.test(hex)) throw new Error(`roster_${id} is not a complete hex value.`);
+        const bytes = new Uint8Array(hex.length / 2);
+        for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+        const view = new DataView(bytes.buffer);
+        let offset = 0;
+        if (bytes.length < 8) throw new Error(`roster_${id} is too short to be a player record.`);
+        const header = readI32(view, offset); offset += 4;
+        const count = readI32(view, offset); offset += 4;
+        if (count < 0 || count > 1000) throw new Error(`roster_${id} has an invalid field count.`);
+        const fields = [];
+        for (let i = 0; i < count; i++) {
+          if (offset + 8 > bytes.length) throw new Error(`roster_${id} ended while reading field ${i + 1}.`);
+          const keyType = readI32(view, offset); offset += 4;
+          const keyLength = readI32(view, offset); offset += 4;
+          if (keyType !== 1 || keyLength < 0 || offset + keyLength + 4 > bytes.length) throw new Error(`roster_${id} has an invalid field name at field ${i + 1}.`);
+          const key = textDecoder.decode(bytes.subarray(offset, offset + keyLength)); offset += keyLength;
+          const type = readI32(view, offset); offset += 4;
+          if (type === 0) {
+            if (offset + 8 > bytes.length) throw new Error(`roster_${id} has an incomplete number for ${key}.`);
+            fields.push({ key, type, value: view.getFloat64(offset, true) }); offset += 8;
+          } else if (type === 1) {
+            if (offset + 4 > bytes.length) throw new Error(`roster_${id} has no string length for ${key}.`);
+            const length = readI32(view, offset); offset += 4;
+            if (length < 0 || offset + length > bytes.length) throw new Error(`roster_${id} has an invalid string length for ${key}.`);
+            fields.push({ key, type, value: textDecoder.decode(bytes.subarray(offset, offset + length)) }); offset += length;
+          } else if (type === 13) {
+            if (offset + 8 > bytes.length) throw new Error(`roster_${id} has an incomplete binary value for ${key}.`);
+            fields.push({ key, type, value: Array.from(bytes.subarray(offset, offset + 8), b => b.toString(16).padStart(2, '0')).join('') }); offset += 8;
+          } else {
+            throw new Error(`roster_${id} contains unsupported field type ${type} (${key}); no changes were made.`);
+          }
+        }
+        if (offset !== bytes.length) throw new Error(`roster_${id} has ${bytes.length - offset} unparsed trailing bytes; no changes were made.`);
+        return { id: Number(id), header, fields };
+      }
+
+      function encodeRecord(record) {
+        const chunks = [];
+        const pushI32 = n => { const b = new Uint8Array(4); new DataView(b.buffer).setInt32(0, n, true); chunks.push(b); };
+        const pushBytes = b => chunks.push(b);
+        pushI32(record.header);
+        pushI32(record.fields.length);
+        for (const field of record.fields) {
+          const key = textEncoder.encode(field.key);
+          pushI32(1); pushI32(key.length); pushBytes(key); pushI32(field.type);
+          if (field.type === 0) {
+            const value = Number(field.value);
+            if (!Number.isFinite(value)) throw new Error(`The value for ${field.key} must be a number.`);
+            const b = new Uint8Array(8); new DataView(b.buffer).setFloat64(0, value, true); pushBytes(b);
+          } else if (field.type === 1) {
+            const value = textEncoder.encode(String(field.value));
+            pushI32(value.length); pushBytes(value);
+          } else if (field.type === 13) {
+            if (!/^[0-9a-f]{16}$/i.test(field.value)) throw new Error(`The raw value for ${field.key} must be exactly 16 hex characters.`);
+            const value = new Uint8Array(8);
+            for (let i = 0; i < 8; i++) value[i] = parseInt(field.value.slice(i * 2, i * 2 + 2), 16);
+            pushBytes(value);
+          }
+        }
+        const length = chunks.reduce((n, chunk) => n + chunk.length, 0);
+        const bytes = new Uint8Array(length);
+        let offset = 0;
+        for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+        return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+      }
+
+      function field(record, key) { return record.fields.find(item => item.key === key); }
+      function getValue(record, key, fallback = '') { const found = field(record, key); return found ? found.value : fallback; }
+      function setValue(record, key, value, type = 0) {
+        let found = field(record, key);
+        if (!found) { found = { key, type, value }; record.fields.push(found); }
+        found.value = value;
+      }
+      function positionName(code) {
+        if (Number(code) === 8 || Number(code) === 9) return 'DB';
+        const selected = positions.find(([value]) => value === Number(code));
+        return selected ? selected[1].replace(/\s*\([^)]*\)$/, '') : `Position ${code}`;
+      }
+      function escapeHtml(value) {
+        return String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+      }
+      function playerName(record) {
+        const name = `${getValue(record, 'fname', '')} ${getValue(record, 'lname', '')}`.trim();
+        return name || 'Unnamed player';
+      }
+      function positionOptions(record) {
+        const current = Number(getValue(record, 'position', 1));
+        let options = positions.map(([code, label]) => `<option value="${code}" ${code === current ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('');
+        if (!positions.some(([code]) => code === current)) {
+          const label = current === 11 ? 'Unlisted/internal position (code 11)' : `Unknown position (${current})`;
+          options = `<option value="${current}" selected>${escapeHtml(label)}</option>` + options;
+        }
+        return options;
+      }
+      function numberField(record, key, label, min, max) {
+        const val = Number(getValue(record, key, 0));
+        return `<div class="field"><label for="p${record.id}-${key}">${label}</label><input id="p${record.id}-${key}" type="number" min="${min}" max="${max}" step="1" value="${escapeHtml(val)}" data-player="${record.id}" data-key="${key}" data-limit-min="${min}" data-limit-max="${max}"></div>`;
+      }
+      function advancedField(record, item) {
+        const id = `p${record.id}-adv-${item.key}`;
+        if (item.type === 0) return `<div class="field"><label for="${escapeHtml(id)}">${escapeHtml(item.key)}</label><input id="${escapeHtml(id)}" type="number" step="any" value="${escapeHtml(item.value)}" data-player="${record.id}" data-key="${escapeHtml(item.key)}" data-advanced="number"></div>`;
+        if (item.type === 1) return `<div class="field"><label for="${escapeHtml(id)}">${escapeHtml(item.key)}</label><input id="${escapeHtml(id)}" type="text" value="${escapeHtml(item.value)}" data-player="${record.id}" data-key="${escapeHtml(item.key)}" data-advanced="text"></div>`;
+        return `<div class="field"><label for="${escapeHtml(id)}">${escapeHtml(item.key)} · raw hex</label><input id="${escapeHtml(id)}" type="text" maxlength="16" pattern="[0-9a-fA-F]{16}" value="${escapeHtml(item.value)}" data-player="${record.id}" data-key="${escapeHtml(item.key)}" data-advanced="hex"></div>`;
+      }
+      function render() {
+        const search = $('search').value.trim().toLowerCase();
+        const visible = state.records.filter(record => `${playerName(record)} ${positionName(getValue(record, 'position', ''))} roster_${record.id}`.toLowerCase().includes(search));
+        $('playerCount').textContent = `${state.records.length} player${state.records.length === 1 ? '' : 's'}`;
+        $('changeCount').textContent = state.dirty.size ? `${state.dirty.size} edited` : 'No edits yet';
+        $('players').innerHTML = visible.map(record => {
+          const name = playerName(record);
+          const role = positionName(getValue(record, 'position', ''));
+          const advanced = record.fields.filter(item => !coreKeys.has(item.key)).map(item => advancedField(record, item)).join('');
+          return `<article class="player-card" data-card="${record.id}">
+            <div class="player-head"><div class="identity"><div class="jersey">#${record.id}</div><div><div class="player-name">${escapeHtml(name)}</div><div class="player-meta">Roster ${record.id} · ${escapeHtml(role)} · Age ${escapeHtml(getValue(record, 'age', '—'))}</div></div></div><span class="pill">${escapeHtml(getValue(record, 'salary', '?'))} salary</span></div>
+            <div class="player-body">
+              <div><p class="section-label">Player details</p><div class="identity-fields">
+                <div class="field"><label for="p${record.id}-fname">First name</label><input id="p${record.id}-fname" type="text" value="${escapeHtml(getValue(record, 'fname', ''))}" data-player="${record.id}" data-key="fname" data-advanced="text"></div>
+                <div class="field"><label for="p${record.id}-lname">Last name</label><input id="p${record.id}-lname" type="text" value="${escapeHtml(getValue(record, 'lname', ''))}" data-player="${record.id}" data-key="lname" data-advanced="text"></div>
+                <div class="field"><label for="p${record.id}-position">Position</label><select id="p${record.id}-position" data-player="${record.id}" data-key="position">${positionOptions(record)}</select></div>
+              </div></div>
+              <div><p class="section-label">Skills · 0–10</p><div class="stats">${editableStats.map(key => numberField(record, key, key[0].toUpperCase() + key.slice(1), 0, 10)).join('')}</div>
+              </div>
+            </div>
+            <details class="advanced"><summary>All record fields (${record.fields.length})</summary><div class="advanced-grid">${advanced}</div></details>
+          </article>`;
+        }).join('');
+      }
+
+      function markChanged(record) {
+        state.dirty.add(record.id);
+        $('changeCount').textContent = `${state.dirty.size} edited`;
+        $('export').disabled = false;
+      }
+      function setAll(key, value) {
+        for (const record of state.records) {
+          setValue(record, key, value);
+          if (key === 'speed' || key === 'strength' || key === 'skill' || key === 'stamina') {
+            const maxKey = `max_${key}`;
+            if (field(record, maxKey)) setValue(record, maxKey, 10);
+          }
+          markChanged(record);
+        }
+        render();
+      }
+      function updateButtons(enabled) {
+        $('maxSkills').disabled = !enabled;
+        $('maxMorale').disabled = !enabled;
+        $('maxCondition').disabled = !enabled;
+        $('maxGrades').disabled = !enabled;
+        $('resetInjuries').disabled = !enabled;
+        $('export').disabled = !enabled || state.dirty.size === 0;
+      }
+      function loadText(text, name) {
+        const newline = text.includes('\r\n') ? '\r\n' : '\n';
+        const finalNewline = /(?:\r?\n)$/.test(text);
+        const lines = text.split(/\r?\n/);
+        const records = [];
+        for (const line of lines) {
+          const match = line.match(/^\s*roster_(\d+)\s*=\s*"([0-9a-f]+)"\s*$/i);
+          if (match) records.push(parseRecord(match[1], match[2]));
+        }
+        if (!records.length) throw new Error('No roster_N player records were found in this file.');
+        state.lines = lines;
+        state.newline = newline;
+        state.finalNewline = finalNewline;
+        state.records = records.sort((a, b) => a.id - b.id);
+        state.fileName = name || 'savedata.ini';
+        state.dirty.clear();
+        $('empty').hidden = true;
+        $('workspace').hidden = false;
+        $('status').innerHTML = `<strong>${escapeHtml(state.fileName)}</strong> · ${records.length} players`;
+        $('search').value = '';
+        updateButtons(true);
+        render();
+        setMessage('');
+      }
+
+      $('fileInput').addEventListener('change', async event => {
+        const file = event.target.files && event.target.files[0];
+        if (!file) return;
+        try { loadText(await file.text(), file.name); }
+        catch (error) { setMessage(error.message || 'Could not read this save file.'); }
+        event.target.value = '';
+      });
+      $('search').addEventListener('input', render);
+      $('maxSkills').addEventListener('click', () => {
+        for (const record of state.records) {
+          for (const key of editableStats) setValue(record, key, 10);
+          for (const key of ['max_speed', 'max_strength', 'max_skill', 'max_stamina']) if (field(record, key)) setValue(record, key, 10);
+          markChanged(record);
+        }
+        render();
+      });
+      $('maxMorale').addEventListener('click', () => setAll('attitude', 100));
+      $('maxCondition').addEventListener('click', () => setAll('condition', 100));
+      $('maxGrades').addEventListener('click', () => {
+        for (const record of state.records) {
+          setValue(record, 'percent_grade', 100);
+          setValue(record, 'max_percent_grade', 100);
+          markChanged(record);
+        }
+        render();
+      });
+      $('resetInjuries').addEventListener('click', () => setAll('injury_week', 0));
+      $('players').addEventListener('input', event => {
+        const input = event.target;
+        if (!input.matches('[data-player][data-key]')) return;
+        const record = state.records.find(item => item.id === Number(input.dataset.player));
+        if (!record) return;
+        const item = field(record, input.dataset.key);
+        if (!item) return;
+        if (input.dataset.advanced === 'text') item.value = input.value;
+        else if (input.dataset.advanced === 'hex') { if (/^[0-9a-f]{16}$/i.test(input.value)) item.value = input.value.toLowerCase(); }
+        else {
+          const number = Number(input.value);
+          if (input.value !== '' && Number.isFinite(number)) {
+            const min = input.dataset.limitMin === undefined ? -Number.MAX_VALUE : Number(input.dataset.limitMin);
+            const max = input.dataset.limitMax === undefined ? Number.MAX_VALUE : Number(input.dataset.limitMax);
+            item.value = Math.min(max, Math.max(min, number));
+            if (input.dataset.key === 'position') input.value = String(item.value);
+          }
+        }
+        markChanged(record);
+        const card = input.closest('.player-card');
+        if (card && (input.dataset.key === 'fname' || input.dataset.key === 'lname')) card.querySelector('.player-name').textContent = playerName(record);
+        if (card && input.dataset.key === 'position') card.querySelector('.player-meta').textContent = `Roster ${record.id} · ${positionName(item.value)} · Age ${getValue(record, 'age', '—')}`;
+      });
+      function buildOutput() {
+          const hexById = new Map(state.records.map(record => [record.id, encodeRecord(record)]));
+          const outputLines = state.lines.map(line => {
+            const match = line.match(/^(\s*roster_(\d+)\s*=\s*")[0-9a-f]+("\s*)$/i);
+            return match && hexById.has(Number(match[2])) ? `${match[1]}${hexById.get(Number(match[2]))}${match[3]}` : line;
+          });
+          let output = outputLines.join(state.newline);
+          if (state.finalNewline && !output.endsWith(state.newline)) output += state.newline;
+          return output;
+      }
+      $('export').addEventListener('click', () => {
+        try {
+          const output = buildOutput();
+          const blob = new Blob([output], { type: 'text/plain;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const anchor = document.createElement('a');
+          anchor.href = url;
+          const base = state.fileName.replace(/\.ini$/i, '');
+          anchor.download = `${base}_edited.ini`;
+          document.body.appendChild(anchor); anchor.click(); anchor.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        } catch (error) { setMessage(error.message || 'Could not export the edited save.'); }
+      });
+    })();
+  </script>
+</body>
+</html>
