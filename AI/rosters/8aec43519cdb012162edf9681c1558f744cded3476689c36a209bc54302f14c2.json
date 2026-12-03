@@ -1,0 +1,127 @@
+{
+  "snapshot_id": "8aec43519cdb012162edf9681c1558f744cded3476689c36a209bc54302f14c2",
+  "version": 2,
+  "scope": "offense",
+  "players": [
+    {
+      "roster_id": 0,
+      "first_name": "Jarius",
+      "last_name": "Holcomb",
+      "display_name": "J.Holcomb",
+      "position_code": 1.0,
+      "role": "QB",
+      "ratings": {
+        "speed": 2.0,
+        "strength": 4.0,
+        "skill": 6.0,
+        "stamina": 6.0
+      },
+      "potential": {
+        "speed": 4.0,
+        "strength": 10.0,
+        "skill": 7.0,
+        "stamina": 10.0
+      }
+    },
+    {
+      "roster_id": 1,
+      "first_name": "Shon",
+      "last_name": "Ragnow",
+      "display_name": "S.Ragnow",
+      "position_code": 2.0,
+      "role": "RB",
+      "ratings": {
+        "speed": 8.0,
+        "strength": 6.0,
+        "skill": 6.0,
+        "stamina": 6.0
+      },
+      "potential": {
+        "speed": 10.0,
+        "strength": 9.0,
+        "skill": 6.0,
+        "stamina": 9.0
+      }
+    },
+    {
+      "roster_id": 2,
+      "first_name": "Quatro",
+      "last_name": "Ramsey",
+      "display_name": "Q.Ramsey",
+      "position_code": 3.0,
+      "role": "TE",
+      "ratings": {
+        "speed": 3.0,
+        "strength": 6.0,
+        "skill": 5.0,
+        "stamina": 4.0
+      },
+      "potential": {
+        "speed": 4.0,
+        "strength": 8.0,
+        "skill": 8.0,
+        "stamina": 5.0
+      }
+    },
+    {
+      "roster_id": 3,
+      "first_name": "Odell",
+      "last_name": "Toliver",
+      "display_name": "O.Toliver",
+      "position_code": 3.0,
+      "role": "TE",
+      "ratings": {
+        "speed": 4.0,
+        "strength": 1.0,
+        "skill": 1.0,
+        "stamina": 2.0
+      },
+      "potential": {
+        "speed": 4.0,
+        "strength": 5.0,
+        "skill": 4.0,
+        "stamina": 4.0
+      }
+    },
+    {
+      "roster_id": 4,
+      "first_name": "Picasso",
+      "last_name": "Breeze",
+      "display_name": "P.Breeze",
+      "position_code": 4.0,
+      "role": "WR",
+      "ratings": {
+        "speed": 4.0,
+        "strength": 2.0,
+        "skill": 1.0,
+        "stamina": 1.0
+      },
+      "potential": {
+        "speed": 5.0,
+        "strength": 2.0,
+        "skill": 1.0,
+        "stamina": 1.0
+      }
+    },
+    {
+      "roster_id": 5,
+      "first_name": "Trequan",
+      "last_name": "Cyprien",
+      "display_name": "T.Cyprien",
+      "position_code": 4.0,
+      "role": "WR",
+      "ratings": {
+        "speed": 2.0,
+        "strength": 1.0,
+        "skill": 1.0,
+        "stamina": 4.0
+      },
+      "potential": {
+        "speed": 3.0,
+        "strength": 2.0,
+        "skill": 4.0,
+        "stamina": 6.0
+      }
+    }
+  ]
+}

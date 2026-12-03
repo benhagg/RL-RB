@@ -1,0 +1,118 @@
+{
+  "snapshot_id": "ee09b9811b6c7b0938dfd6091b61d08a6f72bad2dc8033c201b035b5864e80c4",
+  "version": 1,
+  "players": [
+    {
+      "roster_id": 0,
+      "first_name": "Jarius",
+      "last_name": "Holcomb",
+      "display_name": "J.Holcomb",
+      "position_code": 1.0,
+      "role": "QB",
+      "ratings": {
+        "speed": 2.0,
+        "strength": 4.0,
+        "skill": 6.0,
+        "stamina": 6.0
+      }
+    },
+    {
+      "roster_id": 1,
+      "first_name": "Shon",
+      "last_name": "Ragnow",
+      "display_name": "S.Ragnow",
+      "position_code": 2.0,
+      "role": "RB",
+      "ratings": {
+        "speed": 8.0,
+        "strength": 6.0,
+        "skill": 6.0,
+        "stamina": 6.0
+      }
+    },
+    {
+      "roster_id": 2,
+      "first_name": "Quatro",
+      "last_name": "Ramsey",
+      "display_name": "Q.Ramsey",
+      "position_code": 3.0,
+      "role": "TE",
+      "ratings": {
+        "speed": 3.0,
+        "strength": 6.0,
+        "skill": 5.0,
+        "stamina": 4.0
+      }
+    },
+    {
+      "roster_id": 3,
+      "first_name": "Odell",
+      "last_name": "Toliver",
+      "display_name": "O.Toliver",
+      "position_code": 3.0,
+      "role": "TE",
+      "ratings": {
+        "speed": 4.0,
+        "strength": 1.0,
+        "skill": 1.0,
+        "stamina": 2.0
+      }
+    },
+    {
+      "roster_id": 4,
+      "first_name": "Picasso",
+      "last_name": "Breeze",
+      "display_name": "P.Breeze",
+      "position_code": 4.0,
+      "role": "WR",
+      "ratings": {
+        "speed": 4.0,
+        "strength": 2.0,
+        "skill": 1.0,
+        "stamina": 1.0
+      }
+    },
+    {
+      "roster_id": 5,
+      "first_name": "Trequan",
+      "last_name": "Cyprien",
+      "display_name": "T.Cyprien",
+      "position_code": 4.0,
+      "role": "WR",
+      "ratings": {
+        "speed": 2.0,
+        "strength": 1.0,
+        "skill": 1.0,
+        "stamina": 4.0
+      }
+    },
+    {
+      "roster_id": 6,
+      "first_name": "Honiss",
+      "last_name": "Edoga",
+      "display_name": "H.Edoga",
+      "position_code": 9.0,
+      "role": "DB",
+      "ratings": {
+        "speed": 7.0,
+        "strength": 4.0,
+        "skill": 3.0,
+        "stamina": 5.0
+      }
+    },
+    {
+      "roster_id": 7,
+      "first_name": "Dillon",
+      "last_name": "Maher",
+      "display_name": "D.Maher",
+      "position_code": 10.0,
+      "role": "K",
+      "ratings": {
+        "speed": 1.0,
+        "strength": 4.0,
+        "skill": 4.0,
+        "stamina": 4.0
+      }
+    }
+  ]
+}
