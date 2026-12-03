@@ -4,6 +4,7 @@ import math
 
 YARD_REWARD = 1.0
 TOUCHDOWN_REWARD = 50.0
+TURNOVER_PENALTY = 10.0
 
 
 def yards_gained(start_distance_to_goal: float, end_distance_to_goal: float) -> float:
@@ -13,14 +14,20 @@ def yards_gained(start_distance_to_goal: float, end_distance_to_goal: float) -> 
     return start_distance_to_goal - end_distance_to_goal
 
 
-def play_reward(yards_gained: float, touchdowns: int = 0) -> float:
-    """Return one point per net yard plus 50 points per touchdown."""
+def play_reward(yards_gained: float, touchdowns: int = 0, turnovers: int = 0) -> float:
+    """Return a fixed turnover penalty, or the yards and touchdown reward."""
+    if turnovers:
+        return -TURNOVER_PENALTY
     return yards_gained * YARD_REWARD + touchdowns * TOUCHDOWN_REWARD
 
 
 def reward_from_play(start_distance_to_goal: float, end_distance_to_goal: float,
-                     start_touchdowns: int, end_touchdowns: int) -> float:
+                     start_touchdowns: int, end_touchdowns: int, turnovers: int = 0) -> float:
     """Calculate reward from the play's start and end values."""
+    if isinstance(turnovers, bool) or not isinstance(turnovers, int) or turnovers < 0:
+        raise ValueError("Turnovers must be a nonnegative integer")
+    if turnovers:
+        return play_reward(0.0, turnovers=turnovers)
     if (isinstance(start_touchdowns, bool) or isinstance(end_touchdowns, bool)
             or not isinstance(start_touchdowns, int) or not isinstance(end_touchdowns, int)
             or start_touchdowns < 0 or end_touchdowns < start_touchdowns):
@@ -29,4 +36,4 @@ def reward_from_play(start_distance_to_goal: float, end_distance_to_goal: float,
     if touchdowns:
         end_distance_to_goal = 0.0
     return play_reward(yards_gained(start_distance_to_goal, end_distance_to_goal),
-                       touchdowns)
+                       touchdowns, turnovers)

@@ -51,6 +51,9 @@ class GameControl:
         self.instruction_attempts = 0
         self.next_instruction_attempt = 0.0
         self.last_conversion_prompt = None
+        self.period_attempt_key = None
+        self.period_attempts = 0
+        self.next_period_attempt = 0.0
 
     def game_frame(self):
         for frame in self.page.frames:
@@ -69,6 +72,7 @@ class GameControl:
             raise RuntimeError("The game canvas or running back is not visible.")
         x, y = box["x"] + player["x"] * box["width"], box["y"] + player["y"] * box["height"]
         self.page.mouse.click(x, y, delay=70)
+        frame.evaluate("() => window.RetroBowlTelemetry?.noteAction?.('click_rb')")
         return {"id": player["id"], "name": player["name"], "page_x": x, "page_y": y}
 
     def _set_key(self, key, down):
@@ -87,6 +91,10 @@ class GameControl:
             self._set_key(key, False)
 
     def tap(self, key):
+        key = key.lower()
+        if key not in ("w", "a", "s", "d"):
+            raise ValueError("Key must be w, a, s or d.")
+        self.game_frame().evaluate("key => window.RetroBowlTelemetry?.noteAction?.('tap', key)", key)
         self._set_key(key, True)
         try:
             time.sleep(0.15)
@@ -206,6 +214,50 @@ class GameControl:
         self.last_conversion_prompt = prompt["id"]
         return True
 
+    def continue_period_screen(self):
+        """Continue observed kickoff, quarter, halftime, and game-over screens."""
+        frame = self.game_frame()
+        prompt = frame.evaluate("""() => {
+          const get = id => Object.values(window.GetWithArray(id) || {}).filter(Boolean);
+          const game = get(105).find(p => 'gmldown' in p);
+          if (!game || game.gmlstate !== 1 || game.gmlcomm_proceed !== false) return null;
+          const messages = ['End of 1st quarter', 'End of 1st half', 'End of 3rd quarter', 'Game over'];
+          const period = game.gmlcomm_stage === 13 && messages.includes(game.gmlcomm_txt);
+          const kickoff = game.gmlcomm_stage === 0 && game.gmlcomm_txt === 'GET READY!';
+          if (!period && !kickoff) return null;
+          const button = get(34).find(p => p.id === game.gmlbtn_kickoff && ['Continue', 'Kick Off'].includes(p.gmltxt));
+          return button ? {id: button.id, message: game.gmlcomm_txt, stage: game.gmlcomm_stage} : null;
+        }""")
+        if prompt is None:
+            self.period_attempt_key = None
+            self.period_attempts = 0
+            return False
+        key = (prompt["id"], prompt["message"])
+        if key != self.period_attempt_key:
+            self.period_attempt_key = key
+            self.period_attempts = 0
+            self.next_period_attempt = time.monotonic() + 0.5
+        if self.period_attempts >= 3 or time.monotonic() < self.next_period_attempt:
+            return False
+        box = frame.locator("canvas").first.bounding_box()
+        if box is None:
+            raise RuntimeError("The game canvas is not visible.")
+        self.page.mouse.click(box["x"] + box["width"] * (626.4 / 1280),
+                              box["y"] + box["height"] * (537.6 / 720), delay=70)
+        self.period_attempts += 1
+        self.page.wait_for_timeout(300)
+        still_visible = frame.evaluate("""expected => {
+          const game = Object.values(window.GetWithArray(105) || {}).find(p => p && 'gmldown' in p);
+          return !!game && game.gmlstate === 1 && game.gmlcomm_stage === expected.stage &&
+            game.gmlcomm_txt === expected.message && game.gmlcomm_proceed === false;
+        }""", {"message": prompt["message"], "stage": prompt["stage"]})
+        if not still_visible:
+            return True
+        self.next_period_attempt = time.monotonic() + 0.5
+        if self.period_attempts >= 3:
+            print(f"{prompt['message']} screen is still visible after three clicks; continue manually.")
+        return False
+
 
 def main():
     try:
@@ -264,6 +316,8 @@ def main():
                             print("Dismissed bullet-throw instruction.")
                         if control.choose_two_point_conversion():
                             print("Selected two-point conversion.")
+                        if control.continue_period_screen():
+                            print("Continued period screen.")
                     except (Error, RuntimeError):
                         pass  # The game may not have loaded a frame yet.
                     try:

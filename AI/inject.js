@@ -19,6 +19,11 @@
   let readerMode = "built-in";
   let previousPositions = new Map();
   let previousTime = performance.now();
+  const pendingEvents = [];
+  const queueEvent = event => {
+    if (pendingEvents.length >= 500) pendingEvents.shift();
+    pendingEvents.push({ t: Number(performance.now().toFixed(1)), ...event });
+  };
 
   // GameMaker object 105 is the match controller in the inspected build.
   // Its scrimmage value gives distance to the opponent's goal.
@@ -80,6 +85,7 @@
         ball_state: ball?.gmlstate ?? null,
         ball_dead: ball?.gmlis_dead == null ? null : Boolean(ball.gmlis_dead),
         touchdowns: game.gmltouchdowns ?? null,
+        snaps: game.gmlsnaps ?? null,
         distance_to_goal: Number.isFinite(game.gmlscrimmage) ? 50 - game.gmlscrimmage : null
       },
       entities
@@ -97,11 +103,11 @@
   };
 
   const ignoredKeys = new Set(["MetaLeft", "MetaRight", "AltLeft", "AltRight"]);
-  const onKeyDown = e => { const key = e.code || e.key; if (!ignoredKeys.has(key)) keys[key] = true; };
-  const onKeyUp = e => { const key = e.code || e.key; if (!ignoredKeys.has(key)) keys[key] = false; };
+  const onKeyDown = e => { const key = e.code || e.key; if (!ignoredKeys.has(key)) { keys[key] = true; if (/^Key[WASD]$/.test(key)) queueEvent({ type: "key_down", key, repeat: e.repeat, trusted: e.isTrusted }); } };
+  const onKeyUp = e => { const key = e.code || e.key; if (!ignoredKeys.has(key)) { keys[key] = false; if (/^Key[WASD]$/.test(key)) queueEvent({ type: "key_up", key, trusted: e.isTrusted }); } };
   const onPointerMove = e => { mouse.x = e.clientX; mouse.y = e.clientY; };
-  const onPointerDown = e => { onPointerMove(e); mouse.down = true; };
-  const onPointerUp = e => { onPointerMove(e); mouse.down = false; };
+  const onPointerDown = e => { onPointerMove(e); mouse.down = true; queueEvent({ type: "pointer_down", x: e.clientX, y: e.clientY, button: e.button, trusted: e.isTrusted }); };
+  const onPointerUp = e => { onPointerMove(e); mouse.down = false; queueEvent({ type: "pointer_up", x: e.clientX, y: e.clientY, button: e.button, trusted: e.isTrusted }); };
   const onBlur = () => { mouse.down = false; for (const k of Object.keys(keys)) keys[k] = false; };
   inputWindow.addEventListener("keydown", onKeyDown, true);
   inputWindow.addEventListener("keyup", onKeyUp, true);
@@ -117,6 +123,7 @@
     try { source = clean(readGame()); lastReaderError = null; } catch (error) { lastReaderError = String(error); }
     const state = clean(source.game_state);
     const entities = Array.isArray(source.entities) ? source.entities.filter(e => e && typeof e === "object") : [];
+    const inputEvents = pendingEvents.splice(0);
     const frame = {
       t: Number(performance.now().toFixed(1)),
       game_state: {
@@ -131,13 +138,14 @@
         ball_state: state.ball_state ?? null,
         ball_dead: state.ball_dead ?? null,
         touchdowns: state.touchdowns ?? null,
+        snaps: state.snaps ?? null,
         distance_to_goal: state.distance_to_goal ?? null
       },
-      inputs: { keys: { ...keys }, mouse: { ...mouse } },
+      inputs: { keys: { ...keys }, mouse: { ...mouse }, events: inputEvents },
       entities
     };
     lastFrame = frame;
-    try { socket.send(JSON.stringify(frame)); } catch {}
+    try { socket.send(JSON.stringify(frame)); } catch { pendingEvents.unshift(...inputEvents); if (pendingEvents.length > 500) pendingEvents.splice(0, pendingEvents.length - 500); }
   };
 
   connect();
@@ -177,6 +185,12 @@
         lastReaderError,
         lookupError
       };
+    },
+    noteAction(action, key = null, source = "controller") {
+      if (action !== "click_rb" && action !== "tap" && action !== "wait") throw new Error("Unknown action");
+      if (action === "tap" && !["w", "a", "s", "d"].includes(key)) throw new Error("Invalid tap key");
+      if (source !== "controller" && source !== "model") throw new Error("Invalid action source");
+      queueEvent({ type: "action", action, key, source });
     },
     // Plug in game variables without editing the rest of the snippet.
     setReader(fn) { if (typeof fn === "function") { readGame = fn; readerMode = "custom"; } }

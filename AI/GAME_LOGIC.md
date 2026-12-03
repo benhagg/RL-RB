@@ -18,6 +18,17 @@ down instead of punting.
 The `BULLET THROW!` notification has a `Continue` button. The controller
 dismisses this specific notification using the observed click position.
 
+## Quarter and game screens
+
+Observed quarter, halftime, and game-over screens have `gmlstate == 1`,
+`gmlcomm_stage == 13`, and `gmlcomm_proceed == false`. Their `gmlcomm_txt` values
+are `End of 1st quarter`, `End of 1st half`, `End of 3rd quarter`, and
+`Game over`. The controller clicks the observed Continue/Kick Off screen and
+checks that it advances.
+
+The initial kickoff screen uses `gmlcomm_stage == 0`, `gmlcomm_txt == "GET READY!"`,
+and a `Kick Off` button. The controller continues that screen as well.
+
 ## Point after touchdown
 
 `down == 6` indicates a point-after attempt. In the observed game build:
