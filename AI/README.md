@@ -41,6 +41,15 @@ The dashboard displays and downloads recorded frames from `retrobowl_frames.json
 
 Copy an exported save to `AI/savedata.ini`. The server automatically extracts offensive player ratings into a versioned JSON file in `rosters/`. New recordings reference the active snapshot. Replace the save when ratings or the roster change, and keep the roster snapshots with the dataset. Matching recorded players to roster entries by name and role is a separate step.
 
+`browser_control.py` also loads `AI/savedata.ini` into the game site's
+`RetroBowl.0.savedata.ini` localStorage key each time it starts, replacing that
+key in its separate Chrome profile, and automatically injects `inject.js` into
+the game page. Start the dashboard server first to receive telemetry.
+Its terminal supports `click rb` and
+`tap w`, `tap a`, `tap s`, or `tap d`.
+The controller automatically chooses to play another down on the observed punt
+and end-of-half field-goal prompts.
+
 ## Scratch tools
 
 Temporary input and scoring observers are in `scratch/`.

@@ -1,11 +1,17 @@
 """Try real Chrome mouse and keyboard input against the hosted game."""
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Thread
 import time
 
 from playwright.sync_api import Error, sync_playwright
 
 PROFILE = Path(__file__).resolve().parent / "chrome_control_profile"
+SAVE_FILE = Path(__file__).resolve().parent / "savedata.ini"
+INJECT_FILE = Path(__file__).resolve().parent / "inject.js"
 GAME_URL = "https://game316009.konggames.com/gamez/0031/6009/live/index.html?kongregate_game_version=1685079302&kongregate_host=www.kongregate.com"
+BOOTSTRAP_URL = "https://game316009.konggames.com/__retrobowl_storage_bootstrap__"
+SAVE_KEY = "RetroBowl.0.savedata.ini"
 
 # Use the same GameMaker fields identified in the inspected game build.
 RUNNING_BACK = r"""() => {
@@ -36,6 +42,15 @@ class GameControl:
     def __init__(self, page):
         self.page = page
         self.held = set()
+        self.last_drive_prompt = None
+        self.drive_attempt_id = None
+        self.drive_attempts = 0
+        self.next_drive_attempt = 0.0
+        self.last_instruction_prompt = None
+        self.instruction_attempt_id = None
+        self.instruction_attempts = 0
+        self.next_instruction_attempt = 0.0
+        self.last_conversion_prompt = None
 
     def game_frame(self):
         for frame in self.page.frames:
@@ -56,7 +71,7 @@ class GameControl:
         self.page.mouse.click(x, y, delay=70)
         return {"id": player["id"], "name": player["name"], "page_x": x, "page_y": y}
 
-    def set_key(self, key, down):
+    def _set_key(self, key, down):
         key = key.lower()
         if key not in "wasd" or len(key) != 1:
             raise ValueError("Key must be w, a, s or d.")
@@ -69,42 +84,205 @@ class GameControl:
 
     def release_all(self):
         for key in tuple(self.held):
-            self.set_key(key, False)
+            self._set_key(key, False)
+
+    def tap(self, key):
+        self._set_key(key, True)
+        try:
+            time.sleep(0.15)
+        finally:
+            self._set_key(key, False)
+
+    def continue_drive(self):
+        """Select the observed play option on punt or field-goal prompts."""
+        frame = self.game_frame()
+        prompt = frame.evaluate("""() => {
+          const get = id => Object.values(window.GetWithArray(id) || {}).filter(Boolean);
+          const message = get(80).map(p => p.gmltext).find(text =>
+            typeof text === 'string' && /^Play (1st|2nd|3rd|4th) down or (punt|go for field goal)\\?$/.test(text));
+          if (!message) return null;
+          const match = message.match(/^Play (1st|2nd|3rd|4th) down or (punt|go for field goal)\\?$/);
+          const buttons = get(34);
+          const button = buttons.find(p => p.gmltext === `${match[1]} down`);
+          const alternate = match[2] === 'punt' ? 'Punt' : 'Field Goal';
+          return button && buttons.some(p => p.gmltext === alternate) ? {id: button.id, label: button.gmltext} : null;
+        }""")
+        if prompt is None:
+            self.last_drive_prompt = None
+            self.drive_attempt_id = None
+            self.drive_attempts = 0
+            return False
+        if prompt["id"] == self.last_drive_prompt:
+            return False
+        if prompt["id"] != self.drive_attempt_id:
+            self.drive_attempt_id = prompt["id"]
+            self.drive_attempts = 0
+            self.next_drive_attempt = time.monotonic() + 0.5
+        if self.drive_attempts >= 3 or time.monotonic() < self.next_drive_attempt:
+            return False
+        box = frame.locator("canvas").first.bounding_box()
+        if box is None:
+            raise RuntimeError("The game canvas is not visible.")
+        # Measured from the successful click on a 1280 x 720 game canvas.
+        self.page.mouse.click(box["x"] + box["width"] * (439.2 / 1280),
+                              box["y"] + box["height"] * (640 / 720), delay=70)
+        self.drive_attempts += 1
+        self.page.wait_for_timeout(300)
+        still_visible = frame.evaluate("""id => {
+          const buttons = Object.values(window.GetWithArray(34) || {}).filter(Boolean);
+          return buttons.some(p => p.id === id && /^(1st|2nd|3rd|4th) down$/.test(p.gmltext));
+        }""", prompt["id"])
+        if not still_visible:
+            self.last_drive_prompt = prompt["id"]
+            return True
+        self.next_drive_attempt = time.monotonic() + 0.5
+        if self.drive_attempts >= 3:
+            print("Play-choice prompt is still visible after three clicks; choose the down manually.")
+        return False
+
+    def continue_throw_instruction(self):
+        """Dismiss the observed bullet-throw instruction once per prompt."""
+        frame = self.game_frame()
+        prompt = frame.evaluate("""() => {
+          const get = id => Object.values(window.GetWithArray(id) || {}).filter(Boolean);
+          const text = get(80).some(p => typeof p.gmltext === 'string' && p.gmltext.startsWith('BULLET THROW!'));
+          const button = get(34).find(p => p.gmltext === 'Continue');
+          return text && button ? {id: button.id} : null;
+        }""")
+        if prompt is None:
+            self.last_instruction_prompt = None
+            self.instruction_attempt_id = None
+            self.instruction_attempts = 0
+            return False
+        if prompt["id"] == self.last_instruction_prompt:
+            return False
+        if prompt["id"] != self.instruction_attempt_id:
+            self.instruction_attempt_id = prompt["id"]
+            self.instruction_attempts = 0
+            self.next_instruction_attempt = time.monotonic() + 0.5
+        if self.instruction_attempts >= 3 or time.monotonic() < self.next_instruction_attempt:
+            return False
+        box = frame.locator("canvas").first.bounding_box()
+        if box is None:
+            raise RuntimeError("The game canvas is not visible.")
+        self.page.mouse.click(box["x"] + box["width"] * (972 / 1280),
+                              box["y"] + box["height"] * (650.4 / 720), delay=70)
+        self.instruction_attempts += 1
+        self.page.wait_for_timeout(300)
+        still_visible = frame.evaluate("""id => {
+          const get = n => Object.values(window.GetWithArray(n) || {}).filter(Boolean);
+          return get(80).some(p => typeof p.gmltext === 'string' && p.gmltext.startsWith('BULLET THROW!')) &&
+            get(34).some(p => p.id === id && p.gmltext === 'Continue');
+        }""", prompt["id"])
+        if not still_visible:
+            self.last_instruction_prompt = prompt["id"]
+            return True
+        self.next_instruction_attempt = time.monotonic() + 1.0
+        if self.instruction_attempts >= 3:
+            print("Bullet-throw instruction is still visible after three clicks; dismiss it manually.")
+        return False
+
+    def choose_two_point_conversion(self):
+        """Choose two points on the observed post-touchdown prompt."""
+        frame = self.game_frame()
+        prompt = frame.evaluate("""() => {
+          const get = id => Object.values(window.GetWithArray(id) || {}).filter(Boolean);
+          const message = get(80).some(p => p.gmltext === '1 or 2 point conversion?');
+          const buttons = get(34);
+          const two = buttons.find(p => p.gmltext === '2 pt');
+          return message && two && buttons.some(p => p.gmltext === '1 pt') ? {id: two.id} : null;
+        }""")
+        if prompt is None:
+            self.last_conversion_prompt = None
+            return False
+        if prompt["id"] == self.last_conversion_prompt:
+            return False
+        box = frame.locator("canvas").first.bounding_box()
+        if box is None:
+            raise RuntimeError("The game canvas is not visible.")
+        # The 2 pt button occupies the same right-hand position as Punt in the observed layout.
+        self.page.mouse.click(box["x"] + box["width"] * (807.2 / 1280),
+                              box["y"] + box["height"] * (640 / 720), delay=70)
+        self.last_conversion_prompt = prompt["id"]
+        return True
 
 
 def main():
+    try:
+        with SAVE_FILE.open("r", encoding="utf-8", newline="") as handle:
+            save_text = handle.read()
+    except OSError as error:
+        raise SystemExit(f"Could not read {SAVE_FILE}: {error}") from error
+    try:
+        inject_source = INJECT_FILE.read_text(encoding="utf-8")
+    except OSError as error:
+        raise SystemExit(f"Could not read {INJECT_FILE}: {error}") from error
     with sync_playwright() as playwright:
         # Separate profile: never point Playwright at the user's normal Chrome profile.
         context = playwright.chromium.launch_persistent_context(str(PROFILE), channel="chrome", headless=False)
         page = context.pages[0] if context.pages else context.new_page()
         control = GameControl(page)
         try:
+            # Fulfil a local bootstrap page on the game's origin so localStorage
+            # is populated before any game scripts have a chance to run.
+            page.route(BOOTSTRAP_URL, lambda route: route.fulfill(status=200, content_type="text/html", body="<!doctype html><title>Loading game</title>"))
+            page.goto(BOOTSTRAP_URL, wait_until="domcontentloaded")
+            page.evaluate("({key, value}) => localStorage.setItem(key, value)", {"key": SAVE_KEY, "value": save_text})
+            page.unroute(BOOTSTRAP_URL)
+            print(f"Loaded {SAVE_FILE.name} into {SAVE_KEY} in the Playwright profile.")
+            context.add_init_script(script=(
+                "if (location.hostname === 'game316009.konggames.com' && "
+                "location.pathname === '/gamez/0031/6009/live/index.html') {\n"
+                + inject_source + "\n}"
+            ))
+            print("Telemetry will start automatically when the game loads.")
             page.goto(GAME_URL, wait_until="domcontentloaded")
             print("Start a match in the opened Chrome window. This profile has separate saves.")
-            print("Commands: click, down w, up w, tap w, release, quit")
+            print("Commands: click rb, tap <w|a|s|d>, quit")
+            commands = Queue()
+
+            def read_commands():
+                while True:
+                    try:
+                        command = input("control> ")
+                    except EOFError:
+                        commands.put("quit")
+                        return
+                    commands.put(command)
+                    if command.strip().lower() == "quit":
+                        return
+
+            Thread(target=read_commands, daemon=True).start()
             while True:
                 try:
-                    parts = input("control> ").strip().lower().split()
+                    if page.is_closed():
+                        break
+                    try:
+                        if control.continue_drive():
+                            print("Selected another down.")
+                        if control.continue_throw_instruction():
+                            print("Dismissed bullet-throw instruction.")
+                        if control.choose_two_point_conversion():
+                            print("Selected two-point conversion.")
+                    except (Error, RuntimeError):
+                        pass  # The game may not have loaded a frame yet.
+                    try:
+                        parts = commands.get_nowait().strip().lower().split()
+                    except Empty:
+                        page.wait_for_timeout(200)
+                        continue
                     if not parts:
                         continue
                     if parts == ["quit"]:
                         break
-                    if parts == ["click"]:
+                    if parts in (["click"], ["click", "rb"]):
                         print("Clicked:", control.click_running_back())
-                    elif len(parts) == 2 and parts[0] in ("down", "up"):
-                        control.set_key(parts[1], parts[0] == "down")
                     elif len(parts) == 2 and parts[0] == "tap":
-                        control.set_key(parts[1], True)
-                        time.sleep(0.15)
-                        control.set_key(parts[1], False)
-                    elif parts == ["release"]:
-                        control.release_all()
+                        control.tap(parts[1])
                     else:
-                        print("Use: click, down w, up w, tap w, release, quit")
+                        print("Use: click rb, tap <w|a|s|d>, quit")
                 except (Error, RuntimeError, ValueError) as error:
                     print("Control failed:", error)
-                except EOFError:
-                    break
         finally:
             try:
                 control.release_all()

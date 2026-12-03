@@ -1,5 +1,23 @@
 # Game logic
 
+## Continue the drive
+
+Choose to run another play when the game offers the option to go for it on
+fourth down or at the end of a half in field-goal range. One observed click was
+at canvas position `(449.6, 616.2)` on a `1280 × 720` canvas. Another capture
+showed a `4th down` button and `Play 4th down or punt?` prompt. End-of-half
+captures showed `1st down` through `4th down` buttons paired with `Field Goal`.
+The browser controller selects the observed play option on these prompts.
+
+The same prompt contains a `Punt` button. One observed punt click was at
+`(807.2, 640)` on a `1280 × 720` canvas. The current policy chooses fourth
+down instead of punting.
+
+## Bullet-throw instruction
+
+The `BULLET THROW!` notification has a `Continue` button. The controller
+dismisses this specific notification using the observed click position.
+
 ## Point after touchdown
 
 `down == 6` indicates a point-after attempt. In the observed game build:
@@ -8,3 +26,7 @@
 |---|---:|---:|---|
 | 6 | 2 | 15 | Kick for one point |
 | 6 | 2 | 2 | Run a play for two points |
+
+The observed choice prompt says `1 or 2 point conversion?` and has `1 pt` and
+`2 pt` buttons. The controller selects `2 pt` for running-play training; its
+click position is inferred from the shared button layout and needs verification.
