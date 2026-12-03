@@ -134,6 +134,7 @@ async def websocket_endpoint(websocket: WebSocket):
     global frame_count, received_count, latest_frame
     await websocket.accept()
     clients.add(websocket)
+    was_live_play = False
     if latest_frame is not None:
         await websocket.send_text(json.dumps({"type": "frame", "frame": latest_frame, "received_count": received_count, "frame_count": frame_count, "file_size": file_size()}, separators=(",", ":")))
     try:
@@ -146,7 +147,15 @@ async def websocket_endpoint(websocket: WebSocket):
                 continue
             latest_frame = frame
             received_count += 1
-            if recording:
+            state = frame.get("game_state") if isinstance(frame, dict) else None
+            state = state if isinstance(state, dict) else {}
+            pass_in_progress = state.get("passing_play") is True or (
+                state.get("running_play") is False and type(state.get("ball_state")) is int
+                and state["ball_state"] in (1, 2, 3)
+            )
+            live_play = state.get("ball_dead") is False and (state.get("running_play") is True or pass_in_progress)
+            dead_ball_end = was_live_play and state.get("ball_dead") is True
+            if recording and (live_play or dead_ball_end):
                 sync_roster()
                 if isinstance(frame, dict) and not roster_error and ACTIVE_ROSTER.exists():
                     snapshot_id = ACTIVE_ROSTER.read_text(encoding="utf-8").strip()
@@ -157,6 +166,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     handle.write(raw)
                     handle.write("\n")
                 frame_count += 1
+            was_live_play = recording and live_play
             message = json.dumps({"type": "frame", "frame": frame, "received_count": received_count, "frame_count": frame_count, "file_size": file_size()}, separators=(",", ":"))
             stale: list[WebSocket] = []
             for client in tuple(clients):

@@ -73,6 +73,13 @@
         yards_to_go: game.gmlyards ?? null,
         yard_line: Number.isFinite(game.gmlscrimmage) ? Math.round((50 - game.gmlscrimmage) * 10) / 10 : null,
         phase: game.gmlstate == null ? null : `state ${game.gmlstate}`,
+        possession: game.gmlpossession ?? null,
+        drive_direction: game.gmldrivedir ?? null,
+        running_play: game.gmlrunning_play == null ? null : Boolean(game.gmlrunning_play),
+        passing_play: game.gmlpassing_play == null ? null : Boolean(game.gmlpassing_play),
+        ball_state: ball?.gmlstate ?? null,
+        ball_dead: ball?.gmlis_dead == null ? null : Boolean(ball.gmlis_dead),
+        touchdowns: game.gmltouchdowns ?? null,
         distance_to_goal: Number.isFinite(game.gmlscrimmage) ? 50 - game.gmlscrimmage : null
       },
       entities
@@ -117,6 +124,13 @@
         yards_to_go: state.yards_to_go ?? null,
         yard_line: state.yard_line ?? null,
         phase: state.phase ?? null,
+        possession: state.possession ?? null,
+        drive_direction: state.drive_direction ?? null,
+        running_play: state.running_play ?? null,
+        passing_play: state.passing_play ?? null,
+        ball_state: state.ball_state ?? null,
+        ball_dead: state.ball_dead ?? null,
+        touchdowns: state.touchdowns ?? null,
         distance_to_goal: state.distance_to_goal ?? null
       },
       inputs: { keys: { ...keys }, mouse: { ...mouse } },

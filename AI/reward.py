@@ -1,0 +1,32 @@
+"""Reward a completed play using net yards and touchdowns scored."""
+
+import math
+
+YARD_REWARD = 1.0
+TOUCHDOWN_REWARD = 50.0
+
+
+def yards_gained(start_distance_to_goal: float, end_distance_to_goal: float) -> float:
+    """Calculate net yards from distances to the same goal before and after a play."""
+    if not math.isfinite(start_distance_to_goal) or not math.isfinite(end_distance_to_goal):
+        raise ValueError("Both distances must be finite numbers")
+    return start_distance_to_goal - end_distance_to_goal
+
+
+def play_reward(yards_gained: float, touchdowns: int = 0) -> float:
+    """Return one point per net yard plus 50 points per touchdown."""
+    return yards_gained * YARD_REWARD + touchdowns * TOUCHDOWN_REWARD
+
+
+def reward_from_play(start_distance_to_goal: float, end_distance_to_goal: float,
+                     start_touchdowns: int, end_touchdowns: int) -> float:
+    """Calculate reward from the play's start and end values."""
+    if (isinstance(start_touchdowns, bool) or isinstance(end_touchdowns, bool)
+            or not isinstance(start_touchdowns, int) or not isinstance(end_touchdowns, int)
+            or start_touchdowns < 0 or end_touchdowns < start_touchdowns):
+        raise ValueError("Touchdown counters must be nonnegative integers and cannot decrease")
+    touchdowns = end_touchdowns - start_touchdowns
+    if touchdowns:
+        end_distance_to_goal = 0.0
+    return play_reward(yards_gained(start_distance_to_goal, end_distance_to_goal),
+                       touchdowns)
