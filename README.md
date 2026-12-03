@@ -1,4 +1,6 @@
-# Retro-Bowl
+# Retro-Bowl Reinforcement Learning
+This project is attempting to teach a ML model how to play retro bowl.
+
 go to this url
 https://game316009.konggames.com/gamez/0031/6009/live/index.html?kongregate_game_version=1685079302&kongregate_host=www.kongregate.com
 
