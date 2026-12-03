@@ -54,6 +54,9 @@ class GameControl:
         self.period_attempt_key = None
         self.period_attempts = 0
         self.next_period_attempt = 0.0
+        self.ready_play_key = None
+        self.ready_attempts = 0
+        self.next_ready_attempt = 0.0
 
     def game_frame(self):
         for frame in self.page.frames:
@@ -63,6 +66,29 @@ class GameControl:
             except Error:
                 continue
         raise RuntimeError("Game frame not found. Start a game and wait for it to load.")
+
+    def screen_status(self):
+        frame = self.game_frame()
+        return frame.evaluate("""() => {
+          const get = id => Object.values(window.GetWithArray(id) || {}).filter(Boolean);
+          const game = get(105).find(p => 'gmldown' in p);
+          const ballId = window.global?.gmlmaster_ball;
+          const ball = typeof ballId === 'number' && ballId >= 0 ? get(ballId)[0] : null;
+          return {
+            url: location.href.split('?')[0],
+            game: game ? {state: game.gmlstate, stage: game.gmlcomm_stage,
+              text: game.gmlcomm_txt, proceed: game.gmlcomm_proceed,
+              kickoff_button: game.gmlbtn_kickoff, down: game.gmldown,
+              possession: game.gmlpossession, human_team: game.gmlhuman_team,
+              running_play: game.gmlrunning_play, kicking: game.gmlkicking,
+              scrimmage: game.gmlscrimmage, paused: game.gmlis_paused} : null,
+            ball: ball ? {id: ball.id, state: ball.gmlstate, dead: ball.gmlis_dead, holder: ball.gmlholder} : null,
+            offense: get(108).filter(p => p.gmlposition === 1 || p.gmlposition === 2)
+              .map(p => ({id: p.id, position: p.gmlposition, x: p.x, y: p.y})),
+            buttons: get(34).map(p => ({id: p.id, text: p.gmltext, label: p.gmltxt})),
+            messages: get(80).map(p => p.gmltext).filter(Boolean)
+          };
+        }""")
 
     def click_running_back(self):
         frame = self.game_frame()
@@ -74,6 +100,63 @@ class GameControl:
         self.page.mouse.click(x, y, delay=70)
         frame.evaluate("() => window.RetroBowlTelemetry?.noteAction?.('click_rb')")
         return {"id": player["id"], "name": player["name"], "page_x": x, "page_y": y}
+
+    def start_ready_run(self):
+        """Start a run after confirming the observed pre-play conditions."""
+        frame = self.game_frame()
+        ready = frame.evaluate("""() => {
+          const get = id => Object.values(window.GetWithArray(id) || {}).filter(Boolean);
+          const game = get(105).find(p => 'gmldown' in p);
+          if (!game || game.gmlstate !== 2 || game.gmlis_paused === true ||
+              Boolean(game.gmlrunning_play) || Number(game.gmlkicking) !== 0) return null;
+          const human = game.gmlhuman_team, possession = game.gmlpossession;
+          if (!['number', 'boolean'].includes(typeof human) || !['number', 'boolean'].includes(typeof possession) ||
+              ![0, 1].includes(Number(human)) || Number(possession) !== Number(human)) return null;
+          const ordinaryDown = [1, 2, 3, 4].includes(game.gmldown);
+          const twoPoint = game.gmldown === 6 && Number.isFinite(game.gmlscrimmage) &&
+            Math.abs((50 - game.gmlscrimmage) - 2) < 0.1;
+          if (!ordinaryDown && !twoPoint) return null;
+          if (get(80).some(p => typeof p.gmltext === 'string' && p.gmltext.trim())) return null;
+          const blocked = /^(1st down|2nd down|3rd down|4th down|Punt|Field Goal|1 pt|2 pt|Continue)$/;
+          if (get(34).some(p => blocked.test(p.gmltext || ''))) return null;
+          const ballId = window.global?.gmlmaster_ball;
+          if (typeof ballId !== 'number' || ballId < 0) return null;
+          const ball = get(ballId)[0];
+          if (!ball || ball.gmlstate !== 0 || ball.gmlis_dead !== false) return null;
+          const players = get(108);
+          const qb = players.filter(p => p.gmlposition === 1);
+          const rb = players.filter(p => p.gmlposition === 2 && Number.isFinite(p.x) && Number.isFinite(p.y));
+          if (qb.length !== 1 || rb.length !== 1 || ball.gmlholder !== qb[0].id) return null;
+          return {ball_id: ball.id, qb_id: qb[0].id, rb_id: rb[0].id, snaps: game.gmlsnaps, down: game.gmldown};
+        }""")
+        if ready is None:
+            self.ready_play_key = None
+            self.ready_attempts = 0
+            return False
+        key = (ready["ball_id"], ready["qb_id"], ready["rb_id"], ready.get("snaps"), ready["down"])
+        if key != self.ready_play_key:
+            self.ready_play_key = key
+            self.ready_attempts = 0
+            self.next_ready_attempt = time.monotonic() + 0.5
+        if self.ready_attempts >= 3 or time.monotonic() < self.next_ready_attempt:
+            return False
+        self.ready_attempts += 1
+        try:
+            self.click_running_back()
+            self.page.wait_for_timeout(300)
+            started = frame.evaluate("""() => {
+              const game = Object.values(window.GetWithArray(105) || {}).find(p => p && 'gmldown' in p);
+              return !!game && Boolean(game.gmlrunning_play);
+            }""")
+            if started:
+                return True
+            failure = "the running play did not start"
+        except (Error, RuntimeError, ValueError) as error:
+            failure = str(error)
+        self.next_ready_attempt = time.monotonic() + 0.5
+        if self.ready_attempts >= 3:
+            print(f"Could not start the running play after three attempts: {failure}. Start it manually.")
+        return False
 
     def _set_key(self, key, down):
         key = key.lower()
@@ -220,12 +303,13 @@ class GameControl:
         prompt = frame.evaluate("""() => {
           const get = id => Object.values(window.GetWithArray(id) || {}).filter(Boolean);
           const game = get(105).find(p => 'gmldown' in p);
-          if (!game || game.gmlstate !== 1 || game.gmlcomm_proceed !== false) return null;
+          if (!game || game.gmlstate !== 1 || ![false, 0].includes(game.gmlcomm_proceed)) return null;
           const messages = ['End of 1st quarter', 'End of 1st half', 'End of 3rd quarter', 'Game over'];
           const period = game.gmlcomm_stage === 13 && messages.includes(game.gmlcomm_txt);
           const kickoff = game.gmlcomm_stage === 0 && game.gmlcomm_txt === 'GET READY!';
           if (!period && !kickoff) return null;
-          const button = get(34).find(p => p.id === game.gmlbtn_kickoff && ['Continue', 'Kick Off'].includes(p.gmltxt));
+          const buttons = get(34).filter(p => ['Continue', 'Kick Off'].includes(p.gmltxt));
+          const button = buttons.find(p => p.id === game.gmlbtn_kickoff) || (buttons.length === 1 ? buttons[0] : null);
           return button ? {id: button.id, message: game.gmlcomm_txt, stage: game.gmlcomm_stage} : null;
         }""")
         if prompt is None:
@@ -249,7 +333,7 @@ class GameControl:
         still_visible = frame.evaluate("""expected => {
           const game = Object.values(window.GetWithArray(105) || {}).find(p => p && 'gmldown' in p);
           return !!game && game.gmlstate === 1 && game.gmlcomm_stage === expected.stage &&
-            game.gmlcomm_txt === expected.message && game.gmlcomm_proceed === false;
+            game.gmlcomm_txt === expected.message && [false, 0].includes(game.gmlcomm_proceed);
         }""", {"message": prompt["message"], "stage": prompt["stage"]})
         if not still_visible:
             return True
@@ -290,7 +374,7 @@ def main():
             print("Telemetry will start automatically when the game loads.")
             page.goto(GAME_URL, wait_until="domcontentloaded")
             print("Start a match in the opened Chrome window. This profile has separate saves.")
-            print("Commands: click rb, tap <w|a|s|d>, quit")
+            print("Commands: click rb, tap <w|a|s|d>, status, quit")
             commands = Queue()
 
             def read_commands():
@@ -305,21 +389,28 @@ def main():
                         return
 
             Thread(target=read_commands, daemon=True).start()
+            handler_errors = {}
             while True:
                 try:
                     if page.is_closed():
                         break
-                    try:
-                        if control.continue_drive():
-                            print("Selected another down.")
-                        if control.continue_throw_instruction():
-                            print("Dismissed bullet-throw instruction.")
-                        if control.choose_two_point_conversion():
-                            print("Selected two-point conversion.")
-                        if control.continue_period_screen():
-                            print("Continued period screen.")
-                    except (Error, RuntimeError):
-                        pass  # The game may not have loaded a frame yet.
+                    handlers = (
+                        ("play choice", control.continue_drive, "Selected another down."),
+                        ("instruction", control.continue_throw_instruction, "Dismissed bullet-throw instruction."),
+                        ("conversion", control.choose_two_point_conversion, "Selected two-point conversion."),
+                        ("period screen", control.continue_period_screen, "Continued period screen."),
+                        ("running play", control.start_ready_run, "Running play started automatically."),
+                    )
+                    for name, handler, message in handlers:
+                        try:
+                            if handler():
+                                print(message)
+                            handler_errors.pop(name, None)
+                        except (Error, RuntimeError) as error:
+                            detail = str(error).splitlines()[0]
+                            if detail != "Game frame not found. Start a game and wait for it to load." and handler_errors.get(name) != detail:
+                                print(f"{name} handler failed: {detail}")
+                                handler_errors[name] = detail
                     try:
                         parts = commands.get_nowait().strip().lower().split()
                     except Empty:
@@ -331,10 +422,12 @@ def main():
                         break
                     if parts in (["click"], ["click", "rb"]):
                         print("Clicked:", control.click_running_back())
+                    elif parts == ["status"]:
+                        print("Screen status:", control.screen_status())
                     elif len(parts) == 2 and parts[0] == "tap":
                         control.tap(parts[1])
                     else:
-                        print("Use: click rb, tap <w|a|s|d>, quit")
+                        print("Use: click rb, tap <w|a|s|d>, status, quit")
                 except (Error, RuntimeError, ValueError) as error:
                     print("Control failed:", error)
         finally:

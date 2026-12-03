@@ -1,1 +1,4 @@
 chrome_control_profile/
+
+__pycache__/
+*.py[cod]

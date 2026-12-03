@@ -1,18 +1,23 @@
 # Retro Bowl Field Lab
 
-A local dashboard for recording Retro Bowl gameplay data. It does not train or control an AI yet.
+A local dashboard for recording Retro Bowl gameplay data. Model training and control are future work.
 
 ## Running agent goal
 
 The planned agent clicks the running back to start a run, then uses WASD to
 control the runner. `reward.py` calculates yards gained as the start distance to
 goal minus the end distance. The reward is one point per net yard gained
-plus 50 points per touchdown. Negative yardage reduces the reward. A controller
+plus 10 points per touchdown. Negative yardage reduces the reward. A controller
 and play-outcome detection are still needed to apply it automatically.
 Frames include the raw touchdown counter; `reward_from_play` uses its increase
 between the start and end of a play for the touchdown reward and treats the
 ending distance as zero when a touchdown is scored.
-Interceptions and lost fumbles each have a provisional 10-point penalty.
+Interceptions and lost fumbles are −10; a failed fourth-down attempt is −5.
+
+## Passing agent goal
+
+Train a separate passing agent after the running agent. It will control the play
+until a receiver catches the ball, then hand control to the running agent.
 
 ## Run
 
@@ -37,6 +42,7 @@ Summaries include yards and reward when the outcome is identifiable. Detected
 turnovers receive a fixed penalty without requiring yardage; the result records
 whether the start was observed. Interrupted plays, unclassified possession
 changes, and conversion attempts are marked incomplete. Both files are saved automatically.
+Disconnected streams do not add incomplete play results.
 Clearing frames does not clear play results.
 
 Frames contain timestamped WASD and pointer events as well as input snapshots.
@@ -64,6 +70,8 @@ Its terminal supports `click rb` and
 `tap w`, `tap a`, `tap s`, or `tap d`.
 The controller automatically chooses to play another down on the observed punt
 and end-of-half field-goal prompts.
+It also attempts to click the running back when the observed pre-play conditions
+indicate your offense is ready. It does not choose WASD actions yet.
 
 ## Scratch tools
 

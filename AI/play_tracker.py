@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 from uuid import uuid4
 
-from reward import TURNOVER_PENALTY, reward_from_play, yards_gained
+from reward import turnover_penalty_for, reward_from_play, yards_gained
 
 
 def number(value):
@@ -37,10 +37,11 @@ class PlayTracker:
             "turnover": play.get("turnover"),
         }
         if play.get("turnover"):
-            result["turnover_penalty"] = -TURNOVER_PENALTY
+            penalty = turnover_penalty_for(play["turnover"].get("type"))
+            result["turnover_penalty"] = -penalty
             result["reward_basis"] = "turnover_only"
             if status == "complete":
-                result["reward"] = -TURNOVER_PENALTY
+                result["reward"] = -penalty
         elif status == "complete" and end:
             state = end["state"]
             touchdowns = state["touchdowns"] - start["touchdowns"]
@@ -68,7 +69,14 @@ class PlayTracker:
         if current and current.get("dead_ball_seen"):
             start = current["start"]
             if state.get("possession") is not None and start.get("possession") is not None and state["possession"] != start["possession"]:
-                self._write("incomplete", "possession_changed")
+                if number(start.get("down")) and start["down"] == 4:
+                    current["turnover"] = {
+                        "type": "turnover_on_downs", "t": frame.get("t"),
+                        "classification": "inferred",
+                    }
+                    self._write("complete", end={"t": frame.get("t"), "state": state})
+                else:
+                    self._write("incomplete", "possession_changed")
             elif number(state.get("snaps")) and number(start.get("snaps")) and state["snaps"] != start["snaps"]:
                 self._complete(state, frame.get("t"))
             elif live:
@@ -145,5 +153,5 @@ class PlayTracker:
         self._write("complete", end={"t": timestamp, "state": normalized})
 
     def close(self):
-        if self.current:
-            self._write("incomplete", "stream_disconnected")
+        # A disconnected stream cannot provide a trustworthy play result.
+        self.current = None
