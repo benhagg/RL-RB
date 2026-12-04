@@ -58,6 +58,35 @@ class GameControl:
         self.ready_attempts = 0
         self.next_ready_attempt = 0.0
 
+        self.startup_step = 0
+        self.startup_next = None
+
+    def start_game_from_menu(self):
+        """Advance the initial Continue and Play screens using bottom-right clicks."""
+        if self.startup_step >= 2:
+            return False
+        frame = self.game_frame()
+        in_match = frame.evaluate("""() => Object.values(window.GetWithArray(105) || {})
+          .some(p => p && 'gmldown' in p && (p.gmlstate === 1 || p.gmlstate === 2))""")
+        if in_match:
+            self.startup_step = 2
+            return False
+        now = time.monotonic()
+        if self.startup_next is None:
+            self.startup_next = now + 5.0
+            return False
+        if now < self.startup_next:
+            return False
+        box = frame.locator("canvas").first.bounding_box()
+        if box is None:
+            raise RuntimeError("The game canvas is not visible.")
+        self.page.mouse.click(box["x"] + box["width"] * 0.90,
+                              box["y"] + box["height"] * 0.90, delay=70)
+        self.startup_step += 1
+        self.startup_next = time.monotonic() + 2.0
+        print(f"Clicked startup {'Continue' if self.startup_step == 1 else 'Play'} position.")
+        return False
+
     def game_frame(self):
         for frame in self.page.frames:
             try:
@@ -310,7 +339,7 @@ class GameControl:
           if (!period && !kickoff) return null;
           const buttons = get(34).filter(p => ['Continue', 'Kick Off'].includes(p.gmltxt));
           const button = buttons.find(p => p.id === game.gmlbtn_kickoff) || (buttons.length === 1 ? buttons[0] : null);
-          return button ? {id: button.id, message: game.gmlcomm_txt, stage: game.gmlcomm_stage} : null;
+          return kickoff || button ? {id: button?.id ?? null, message: game.gmlcomm_txt, stage: game.gmlcomm_stage} : null;
         }""")
         if prompt is None:
             self.period_attempt_key = None
@@ -395,6 +424,7 @@ def main():
                     if page.is_closed():
                         break
                     handlers = (
+                        ("startup", control.start_game_from_menu, "Started game."),
                         ("play choice", control.continue_drive, "Selected another down."),
                         ("instruction", control.continue_throw_instruction, "Dismissed bullet-throw instruction."),
                         ("conversion", control.choose_two_point_conversion, "Selected two-point conversion."),
