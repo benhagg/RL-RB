@@ -36,8 +36,9 @@ class PlayTracker:
             "start_possession": start.get("possession"), "roster_snapshot": play.get("roster_snapshot"),
             "turnover": play.get("turnover"),
         }
-        if play.get("turnover"):
-            penalty = turnover_penalty_for(play["turnover"].get("type"))
+        turnover_type = play.get("turnover", {}).get("type")
+        if play.get("turnover") and turnover_type != "turnover_on_downs":
+            penalty = turnover_penalty_for(turnover_type)
             result["turnover_penalty"] = -penalty
             result["reward_basis"] = "turnover_only"
             if status == "complete":
@@ -51,6 +52,8 @@ class PlayTracker:
                           touchdowns=touchdowns,
                           reward=reward_from_play(start["distance_to_goal"], final_distance,
                                                   start["touchdowns"], state["touchdowns"]))
+            if turnover_type == "turnover_on_downs":
+                result["reward_basis"] = "yardage_minus_three"
         with self.path.open("a", encoding="utf-8", newline="\n") as handle:
             handle.write(json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n")
         self.current = None
@@ -69,11 +72,12 @@ class PlayTracker:
         if current and current.get("dead_ball_seen"):
             start = current["start"]
             if state.get("possession") is not None and start.get("possession") is not None and state["possession"] != start["possession"]:
-                if number(start.get("down")) and start["down"] == 4:
+                if number(start.get("down")) and start["down"] == 4 and not current.get("turnover"):
                     current["turnover"] = {
                         "type": "turnover_on_downs", "t": frame.get("t"),
                         "classification": "inferred",
                     }
+                if current.get("turnover"):
                     self._write("complete", end={"t": frame.get("t"), "state": state})
                 else:
                     self._write("incomplete", "possession_changed")

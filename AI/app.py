@@ -3,6 +3,9 @@ from __future__ import annotations
 import json
 import logging
 import time
+import threading
+import math
+from collections import deque
 from contextlib import asynccontextmanager
 from itertools import islice
 from pathlib import Path
@@ -13,6 +16,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from import_roster import import_save
 from play_tracker import PlayTracker
+from offline_training import build_offline_replay
+from running_dqn import RunningDQN, Transition, STATE_SIZE, ACTIONS
+from pydantic import BaseModel, Field
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
@@ -29,6 +35,36 @@ recording = True
 frame_count = 0
 received_count = 0
 latest_frame: Any = None
+game_streams: list[WebSocket] = []
+display_stream: WebSocket | None = None
+trainer_lock = threading.Lock()
+trainer = None
+
+
+def get_trainer():
+    global trainer
+    if trainer is None:
+        demonstrations = DATA_DIR / "running_demonstrations_v2.jsonl"
+        dataset = build_offline_replay(DATA_FILE, PLAY_FILE, demonstrations)
+        trainer = RunningDQN(BASE_DIR / "models" / "running_dqn_v2.pt",
+                             DATA_DIR / "running_replay_v2.jsonl", demonstrations,
+                             dataset.get("sources"))
+    return trainer
+
+
+class DecisionRequest(BaseModel):
+    state: list[float] = Field(min_length=STATE_SIZE, max_length=STATE_SIZE)
+
+
+class EpisodeTransition(BaseModel):
+    state: list[float] = Field(min_length=STATE_SIZE, max_length=STATE_SIZE)
+    action: int = Field(ge=0, lt=len(ACTIONS))
+    next_state: list[float] = Field(min_length=STATE_SIZE, max_length=STATE_SIZE)
+
+
+class EpisodeRequest(BaseModel):
+    transitions: list[EpisodeTransition] = Field(min_length=1, max_length=1000)
+    reward: float
 
 
 def sync_roster():
@@ -86,6 +122,36 @@ app.add_middleware(
 )
 
 
+def trainer_status(agent):
+    return {"online_plays": agent.online_plays, "offline_transitions": agent.offline_transitions, "replay_samples": len(agent.memory),
+            "epsilon": agent.epsilon, "actions": agent.steps, "updates": agent.updates,
+            "offline_updates": agent.offline_training_updates}
+
+
+@app.get("/api/agent/status")
+def shared_agent_status():
+    with trainer_lock:
+        return trainer_status(get_trainer())
+
+
+@app.post("/api/agent/action")
+def shared_agent_action(request: DecisionRequest):
+    with trainer_lock:
+        agent = get_trainer()
+        return {"action": agent.choose_action(request.state)}
+
+
+@app.post("/api/agent/episode")
+def shared_agent_episode(request: EpisodeRequest):
+    with trainer_lock:
+        agent = get_trainer()
+        transitions = [Transition(state=t.state, action=t.action, reward=0.0,
+                                  next_state=t.next_state, done=False)
+                       for t in request.transitions]
+        updates = agent.remember_episode(transitions, request.reward)
+        return {"updates": updates, **trainer_status(agent)}
+
+
 @app.get("/")
 async def dashboard():
     return FileResponse(BASE_DIR / "index.html", media_type="text/html")
@@ -129,6 +195,26 @@ async def download_plays():
     return FileResponse(PLAY_FILE, media_type="application/x-ndjson", filename=PLAY_FILE.name)
 
 
+@app.get("/api/play-yardage")
+def play_yardage():
+    """Return the latest 500 completed plays with known yardage."""
+    points = deque(maxlen=500)
+    total = 0
+    if PLAY_FILE.exists():
+        with PLAY_FILE.open("r", encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    play = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                yards = play.get("yards_gained")
+                if play.get("status") != "complete" or isinstance(yards, bool) or not isinstance(yards, (int, float)) or not math.isfinite(yards):
+                    continue
+                total += 1
+                points.append({"play": total, "yards": yards})
+    return {"total": total, "plays": list(points)}
+
+
 @app.get("/api/frames")
 async def read_frames(offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200)):
     if not DATA_FILE.exists():
@@ -142,7 +228,7 @@ async def read_frames(offset: int = Query(0, ge=0), limit: int = Query(100, ge=1
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    global frame_count, received_count, latest_frame
+    global frame_count, received_count, latest_frame, display_stream
     await websocket.accept()
     clients.add(websocket)
     was_live_play = False
@@ -158,7 +244,10 @@ async def websocket_endpoint(websocket: WebSocket):
             except json.JSONDecodeError:
                 await websocket.send_text(json.dumps({"type": "error", "message": "Frame must be valid JSON"}))
                 continue
-            latest_frame = frame
+            if websocket not in game_streams:
+                game_streams.append(websocket)
+            if display_stream is None:
+                display_stream = game_streams[0]
             received_count += 1
             state = frame.get("game_state") if isinstance(frame, dict) else None
             state = state if isinstance(state, dict) else {}
@@ -205,6 +294,9 @@ async def websocket_endpoint(websocket: WebSocket):
                     handle.write("\n")
                 frame_count += 1
             was_live_play = recording and live_play
+            if websocket is not display_stream:
+                continue
+            latest_frame = frame
             message = json.dumps({"type": "frame", "frame": frame, "received_count": received_count, "frame_count": frame_count, "file_size": file_size()}, separators=(",", ":"))
             stale: list[WebSocket] = []
             for client in tuple(clients):
@@ -220,4 +312,9 @@ async def websocket_endpoint(websocket: WebSocket):
         pass
     finally:
         clients.discard(websocket)
+        if websocket in game_streams:
+            game_streams.remove(websocket)
+        if websocket is display_stream:
+            display_stream = game_streams[0] if game_streams else None
+            latest_frame = None
         play_tracker.close()

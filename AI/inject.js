@@ -189,7 +189,7 @@
     noteAction(action, key = null, source = "controller") {
       if (action !== "click_rb" && action !== "tap" && action !== "wait") throw new Error("Unknown action");
       if (action === "tap" && !["w", "a", "s", "d"].includes(key)) throw new Error("Invalid tap key");
-      if (source !== "controller" && source !== "model") throw new Error("Invalid action source");
+      if (source !== "controller" && source !== "model" && source !== "model_v2") throw new Error("Invalid action source");
       queueEvent({ type: "action", action, key, source });
     },
     // Plug in game variables without editing the rest of the snippet.

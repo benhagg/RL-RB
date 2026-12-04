@@ -1,18 +1,30 @@
 # Retro Bowl Field Lab
 
-A local dashboard for recording Retro Bowl gameplay data. Model training and control are future work.
+A local dashboard for recording Retro Bowl data and training a small running DQN.
 
 ## Running agent goal
 
-The planned agent clicks the running back to start a run, then uses WASD to
-control the runner. `reward.py` calculates yards gained as the start distance to
-goal minus the end distance. The reward is one point per net yard gained
-plus 10 points per touchdown. Negative yardage reduces the reward. A controller
-and play-outcome detection are still needed to apply it automatically.
+The browser controller clicks the running back automatically. When enabled, the
+running DQN chooses wait or a 150 ms W/A/S/D tap. Its normalized state includes
+all 22 players, relative position and velocity, role, animation, and game
+context. A small CPU neural net maps 905 inputs through two 64-unit layers to
+five action values. Once it has 32 saved transitions, it trains from replay
+batches after each completed play.
+When the server first initializes the shared model, recorded plays with WASD
+events and known outcomes are converted to offline transitions for pretraining.
+Rewards: net yards gained minus 3. Touchdowns
+add 10, interceptions cost 10, and fumbles cost 20. Failed fourth downs get the
+yardage reward without an extra turnover penalty.
 Frames include the raw touchdown counter; `reward_from_play` uses its increase
 between the start and end of a play for the touchdown reward and treats the
 ending distance as zero when a touchdown is scored.
-Interceptions and lost fumbles are −10; a failed fourth-down attempt is −5.
+The running agent is enabled by default. In `browser_control.py`, use `ai stop`
+for manual control, `ai start` to resume, or `ai status` to see progress. Early actions are exploratory and
+may be random. The model checkpoint is saved in `models/running_dqn_v2.pt`;
+completed online transitions are appended to `data/running_replay_v2.jsonl`;
+past gameplay examples are stored in `data/running_demonstrations_v2.jsonl`.
+Run `python train_running_dqn.py` from this folder to import current logs and
+pretrain without opening Chrome.
 
 ## Passing agent goal
 
@@ -46,9 +58,8 @@ Disconnected streams do not add incomplete play results.
 Clearing frames does not clear play results.
 
 Frames contain timestamped WASD and pointer events as well as input snapshots.
-The controller additionally records explicit `click_rb` and `tap` actions with
-source `controller`; a future model can record its own decisions with
-`RetroBowlTelemetry.noteAction(action, key, 'model')`. Inputs immediately
+The controller records explicit `click_rb` and `tap` actions, including model
+decisions. Inputs immediately
 before play start are attached to the first saved frame as `pre_play_events`.
 
 ```js
@@ -66,12 +77,20 @@ Copy an exported save to `AI/savedata.ini`. The server automatically extracts of
 `RetroBowl.0.savedata.ini` localStorage key each time it starts, replacing that
 key in its separate Chrome profile, and automatically injects `inject.js` into
 the game page. Start the dashboard server first to receive telemetry.
-Its terminal supports `click rb` and
-`tap w`, `tap a`, `tap s`, or `tap d`.
+Its terminal supports `click rb`, `tap w`, `tap a`, `tap s`, `tap d`, and
+`ai start`, `ai stop`, `ai status`.
 The controller automatically chooses to play another down on the observed punt
 and end-of-half field-goal prompts.
 It also attempts to click the running back when the observed pre-play conditions
-indicate your offense is ready. It does not choose WASD actions yet.
+indicate your offense is ready. The running agent stays enabled until `ai stop`.
+
+For parallel games, keep one dashboard server running and launch each controller
+in a separate terminal with a unique name, for example `python browser_control.py
+--instance one` and `python browser_control.py --instance two`. Each has its
+own browser profile. All instances send actions and play experiences to the
+server's single model and replay buffer. The server records all instances in the
+shared frame and play logs. Each launch loads the same `savedata.ini` into its
+profile. Run one Uvicorn worker so there is only one trainer.
 
 ## Scratch tools
 
