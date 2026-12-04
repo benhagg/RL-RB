@@ -5,7 +5,7 @@ import math
 TOUCHDOWN_REWARD = 10.0
 TURNOVER_PENALTY = 10.0
 FUMBLE_PENALTY = 20.0
-MIN_REWARD_YARDS = 3.0
+MIN_REWARD_YARDS = 2.5
 
 
 def turnover_penalty_for(kind: str | None = None) -> float:
@@ -18,7 +18,7 @@ def turnover_penalty_for(kind: str | None = None) -> float:
 
 
 def yardage_reward(yards_gained: float) -> float:
-    """Subtract three from the net yards gained."""
+    """Subtract the straight-ahead baseline from the net yards gained."""
     return yards_gained - MIN_REWARD_YARDS
 
 

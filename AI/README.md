@@ -12,9 +12,11 @@ five action values. Once it has 32 saved transitions, it trains from replay
 batches after each completed play.
 When the server first initializes the shared model, recorded plays with WASD
 events and known outcomes are converted to offline transitions for pretraining.
-Rewards: net yards gained minus 3. Touchdowns
+Rewards: net yards gained minus 2.5. Touchdowns
 add 10, interceptions cost 10, and fumbles cost 20. Failed fourth downs get the
 yardage reward without an extra turnover penalty.
+Reported gains below -5 yards are excluded from training and flagged incomplete;
+an asynchronous review records approximate ball movement in `data/yardage_reviews.jsonl`.
 Frames include the raw touchdown counter; `reward_from_play` uses its increase
 between the start and end of a play for the touchdown reward and treats the
 ending distance as zero when a touchdown is scored.
@@ -30,6 +32,22 @@ pretrain without opening Chrome.
 
 Train a separate passing agent after the running agent. It will control the play
 until a receiver catches the ball, then hand control to the running agent.
+
+## Experimental running model v3
+
+Start the server, then run `python browser_control.py --agent v3` (add a unique
+`--instance` for each browser). The v3 model uses the runner, game context,
+and all 11 defenders sorted by distance. It stores separate weights in
+`models/running_dqn_v3.pt` and replay in `data/running_replay_v3.jsonl`.
+For each action it rewards 0.1 per yard advanced over the following second,
+stopping at the dead ball. Windows overlap when actions occur less than one
+second apart. The ordinary full-play reward is also applied at the end.
+Incomplete plays and plays without a reliable final runner position are skipped.
+V3 starts with a fresh replay buffer; it does not import the older v2 replay.
+Evaluate a saved v3 checkpoint with `python test/compare_games.py --model models/running_dqn_v3.pt`.
+The dashboard defaults to the first active model and its selector filters frame,
+play, action, and training counts by model version. Older records are labeled using the requested December 3, 2026,
+10:15 p.m. MST cutoff; new controller frames carry their actual model version.
 
 ## Run
 
@@ -81,6 +99,7 @@ Its terminal supports `click rb`, `tap w`, `tap a`, `tap s`, `tap d`, and
 `ai start`, `ai stop`, `ai status`.
 The controller automatically chooses to play another down on the observed punt
 and end-of-half field-goal prompts.
+It retries visible prompts and startup clicks with exponential delays up to 8 seconds.
 It also attempts to click the running back when the observed pre-play conditions
 indicate your offense is ready. The running agent stays enabled until `ai stop`.
 
@@ -110,6 +129,20 @@ $controllers | ForEach-Object { $_.StandardInput.WriteLine("quit") }
 
 Each instance has its own browser profile and loads `savedata.ini`. They all
 train the server's shared model and record to the shared logs.
+
+## Compare the model with straight running
+
+From the `AI` folder, run `python test/compare_games.py`. It opens two games
+using a frozen model with exploration off and two games using no movement keys.
+It writes a summary and per-game logs to `data/test/`. The evaluation does not
+train the model. Games that do not reach the result screen are marked incomplete;
+plays without known yardage are excluded from the averages.
+
+Once a comparison has saved two completed straight-ahead games, use
+`python test/compare_games.py --AI-only` to run four AI games against the most
+recent saved baseline. Add `--baseline path/to/summary.json` to choose one.
+Use `--model path/to/model.pt` to evaluate another checkpoint; the default is
+`models/running_dqn_v2.pt`.
 
 ## Scratch tools
 

@@ -126,6 +126,7 @@
     const inputEvents = pendingEvents.splice(0);
     const frame = {
       t: Number(performance.now().toFixed(1)),
+      model_version: ["v2", "v3"].includes(window.__retroBowlModelVersion) ? window.__retroBowlModelVersion : null,
       game_state: {
         down: state.down ?? null,
         yards_to_go: state.yards_to_go ?? null,
@@ -189,7 +190,7 @@
     noteAction(action, key = null, source = "controller") {
       if (action !== "click_rb" && action !== "tap" && action !== "wait") throw new Error("Unknown action");
       if (action === "tap" && !["w", "a", "s", "d"].includes(key)) throw new Error("Invalid tap key");
-      if (source !== "controller" && source !== "model" && source !== "model_v2") throw new Error("Invalid action source");
+      if (source !== "controller" && source !== "model" && source !== "model_v2" && source !== "model_v3") throw new Error("Invalid action source");
       queueEvent({ type: "action", action, key, source });
     },
     // Plug in game variables without editing the rest of the snippet.

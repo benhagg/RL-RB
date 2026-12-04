@@ -122,13 +122,16 @@ class RunningDQN:
     """DQN policy and replay store. All inference and training run on CPU."""
 
     def __init__(self, model_path: Path, replay_path: Path, demonstration_path: Path,
-                 demonstration_sources=None):
+                 demonstration_sources=None, network_class=QNetwork, state_size=STATE_SIZE,
+                 model_kind="v2"):
         self.model_path = Path(model_path)
         self.replay_path = Path(replay_path)
         self.demonstration_path = Path(demonstration_path)
         self.demonstration_sources = demonstration_sources
-        self.model = QNetwork().to("cpu")
-        self.target = QNetwork().to("cpu")
+        self.state_size = state_size
+        self.model_kind = model_kind
+        self.model = network_class().to("cpu")
+        self.target = network_class().to("cpu")
         self.target.load_state_dict(self.model.state_dict())
         self.optimizer = torch.optim.Adam(self.model.parameters(), lr=0.001)
         self.memory = deque(maxlen=REPLAY_LIMIT)
@@ -179,7 +182,7 @@ class RunningDQN:
                 for line in rows:
                     item = json.loads(line)
                     transition = Transition(**item)
-                    if len(transition.state) != STATE_SIZE or len(transition.next_state) != STATE_SIZE:
+                    if len(transition.state) != self.state_size or len(transition.next_state) != self.state_size:
                         continue
                     self.memory.append(transition)
                     loaded += 1
@@ -221,7 +224,7 @@ class RunningDQN:
     def remember_episode(self, transitions, reward):
         if not transitions:
             return 0
-        transitions[-1].reward = float(reward)
+        transitions[-1].reward += float(reward)
         transitions[-1].done = True
         self.replay_path.parent.mkdir(parents=True, exist_ok=True)
         with self.replay_path.open("a", encoding="utf-8", newline="\n") as handle:
@@ -262,5 +265,6 @@ class RunningDQN:
         self.model_path.parent.mkdir(parents=True, exist_ok=True)
         torch.save({"model": self.model.state_dict(), "steps": self.steps,
                     "updates": self.updates,
+                    "model_kind": self.model_kind,
                     "offline_training_updates": self.offline_training_updates,
                     "demonstration_sources": self.saved_demonstration_sources}, self.model_path)

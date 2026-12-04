@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from reward import turnover_penalty_for, reward_from_play, yards_gained
+from yardage_review import RESULT_TIMEOUT_MS, suspicious, submit_review
 
 
 def number(value):
@@ -24,6 +25,8 @@ class PlayTracker:
         if play is None:
             return
         start = play["start"]
+        if start.get("down") == 99:
+            status, reason = "incomplete", "down_99"
         result = {
             "play_id": play["id"], "stream_id": self.stream_id,
             "recorded_at": datetime.now(timezone.utc).isoformat(),
@@ -34,6 +37,7 @@ class PlayTracker:
             "end_distance_to_goal": None, "yards_gained": None, "touchdowns": None,
             "reward": None, "start_down": start.get("down"),
             "start_possession": start.get("possession"), "roster_snapshot": play.get("roster_snapshot"),
+            "model_version": play.get("model_version"), "model_version_source": "controller" if play.get("model_version") else "unknown",
             "turnover": play.get("turnover"),
         }
         turnover_type = play.get("turnover", {}).get("type")
@@ -53,7 +57,22 @@ class PlayTracker:
                           reward=reward_from_play(start["distance_to_goal"], final_distance,
                                                   start["touchdowns"], state["touchdowns"]))
             if turnover_type == "turnover_on_downs":
-                result["reward_basis"] = "yardage_minus_three"
+                result["reward_basis"] = "yardage_minus_2_5"
+                result["yardage_reference"] = "starting_offense"
+        if suspicious(result.get("yards_gained")):
+            result["reported_yards_gained"] = result["yards_gained"]
+            result["status"] = "incomplete"
+            result["reason"] = "yardage_below_minus_five"
+            result["yards_gained"] = None
+            result["reward"] = None
+            submit_review(self.path.parent / "yardage_reviews.jsonl", result, {
+                "start_ball_x": play.get("start_ball_x"),
+                "dead_ball_x": play.get("dead_ball_x"),
+                "drive_direction": start.get("drive_direction"),
+                "start_distance_to_goal": start.get("distance_to_goal"),
+                "reported_end_distance_to_goal": result.get("end_distance_to_goal"),
+                "dead_ball_t": play.get("dead_ball_t"), "result_t": result.get("result_t"),
+            })
         with self.path.open("a", encoding="utf-8", newline="\n") as handle:
             handle.write(json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n")
         self.current = None
@@ -71,13 +90,23 @@ class PlayTracker:
         current = self.current
         if current and current.get("dead_ball_seen"):
             start = current["start"]
-            if state.get("possession") is not None and start.get("possession") is not None and state["possession"] != start["possession"]:
+            timestamp = frame.get("t")
+            if number(timestamp) and number(current.get("dead_ball_t")) and timestamp - current["dead_ball_t"] > RESULT_TIMEOUT_MS:
+                self._write("incomplete", "result_timed_out")
+            elif state.get("possession") is not None and start.get("possession") is not None and state["possession"] != start["possession"]:
                 if number(start.get("down")) and start["down"] == 4 and not current.get("turnover"):
                     current["turnover"] = {
                         "type": "turnover_on_downs", "t": frame.get("t"),
                         "classification": "inferred",
                     }
-                if current.get("turnover"):
+                if current.get("turnover", {}).get("type") == "turnover_on_downs":
+                    distance = state.get("distance_to_goal")
+                    if number(distance):
+                        corrected = dict(state, distance_to_goal=100.0 - distance)
+                        self._complete(corrected, timestamp)
+                    else:
+                        self._write("incomplete", "turnover_yardage_unavailable")
+                elif current.get("turnover"):
                     self._write("complete", end={"t": frame.get("t"), "state": state})
                 else:
                     self._write("incomplete", "possession_changed")
@@ -89,10 +118,17 @@ class PlayTracker:
         if live and self.current is None:
             self.current = {
                 "id": uuid4().hex, "start": dict(state), "start_t": frame.get("t"),
+                "model_version": frame.get("model_version") if frame.get("model_version") in ("v2", "v3") else None,
                 "confirmed_start": self.previous_live is False,
                 "roster_snapshot": roster_snapshot,
             }
         if self.current:
+            entities = frame.get("entities") or []
+            ball = next((entity for entity in entities if isinstance(entity, dict) and entity.get("role") == "BALL"), None)
+            if ball and number(ball.get("x")):
+                self.current.setdefault("start_ball_x", ball["x"])
+                if state.get("ball_dead") is True:
+                    self.current["dead_ball_x"] = ball["x"]
             self._observe_holder(frame, state)
         play_id = self.current["id"] if self.current else None
         if self.current and state.get("ball_dead") is True and not self.current.get("dead_ball_seen"):

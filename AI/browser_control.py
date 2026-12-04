@@ -7,10 +7,13 @@ import json
 import time
 from urllib.error import URLError
 from urllib.request import Request, urlopen
+import torch
 
 from playwright.sync_api import Error, sync_playwright
 from reward import reward_from_play, turnover_penalty_for, yards_gained
-from running_dqn import ACTIONS, Transition, encode_state
+from yardage_review import RESULT_TIMEOUT_MS, suspicious
+from running_dqn import ACTIONS, QNetwork, Transition, encode_state
+from running_dqn_v3 import QNetworkV3, encode_state_v3, apply_progress_rewards
 
 PROFILE = Path(__file__).resolve().parent / "chrome_control_profile"
 SAVE_FILE = Path(__file__).resolve().parent / "savedata.ini"
@@ -20,6 +23,11 @@ GAME_URL = "https://game316009.konggames.com/gamez/0031/6009/live/index.html?kon
 BOOTSTRAP_URL = "https://game316009.konggames.com/__retrobowl_storage_bootstrap__"
 SAVE_KEY = "RetroBowl.0.savedata.ini"
 OPTIONS_KEY = "RetroBowl.0.optiondata.dat"
+
+
+def retry_delay(attempts):
+    """Wait 0.5, 1, 2, 4, then at most 8 seconds between attempts."""
+    return min(8.0, 0.5 * 2 ** min(max(attempts - 1, 0), 4))
 
 # Use the same GameMaker fields identified in the inspected game build.
 RUNNING_BACK = r"""() => {
@@ -52,7 +60,6 @@ RUNNING_OBSERVATION = r"""() => {
   if (!game) return null;
   const offense = get(108), defense = get(109);
   const rb = offense.find(p => p.gmlposition === 2 && Number.isFinite(p.x) && Number.isFinite(p.y));
-  if (!rb) return null;
   const ballId = window.global?.gmlmaster_ball;
   const ball = typeof ballId === 'number' ? get(ballId)[0] : null;
   const previous = window.__retroBowlDqnPositions || {};
@@ -70,8 +77,8 @@ RUNNING_OBSERVATION = r"""() => {
       role: side === 'defense' ? 'DEF' : (labelRole || inferred),
       position_code: p.gmlposition ?? null, gmlanim: p.gmlanim ?? null};
   };
-  const runner = {...player(rb, 'offense'), has_ball: !!ball && ball.gmlholder === rb.id};
-  const teammates = offense.filter(p => p.id !== rb.id && Number.isFinite(p.x) && Number.isFinite(p.y))
+  const runner = rb ? {...player(rb, 'offense'), has_ball: !!ball && ball.gmlholder === rb.id} : null;
+  const teammates = offense.filter(p => (!rb || p.id !== rb.id) && Number.isFinite(p.x) && Number.isFinite(p.y))
     .map(p => player(p, 'offense')).sort((a, b) => (a.position_code ?? 99) - (b.position_code ?? 99) || a.id - b.id);
   const defenders = defense.filter(p => Number.isFinite(p.x) && Number.isFinite(p.y))
     .map(p => player(p, 'defense')).sort((a, b) => (a.position_code ?? 99) - (b.position_code ?? 99) || a.id - b.id);
@@ -81,7 +88,7 @@ RUNNING_OBSERVATION = r"""() => {
   const holder = ball ? ball.gmlholder : null;
   const holderSide = offenseIds.has(holder) ? 'offense' : defenseIds.has(holder) ? 'defense' : null;
   return {
-    runner, teammates, defenders, ball_holder_side: holderSide,
+    time_ms: now, runner, teammates, defenders, ball_holder_side: holderSide,
     game: {
       running_play: Boolean(game.gmlrunning_play), ball_dead: ball ? Boolean(ball.gmlis_dead) : null,
       ball_state: ball?.gmlstate ?? null, down: game.gmldown ?? null,
@@ -89,13 +96,16 @@ RUNNING_OBSERVATION = r"""() => {
       distance_to_goal: Number.isFinite(game.gmlscrimmage) ? 50 - game.gmlscrimmage : null,
       touchdowns: Number.isFinite(game.gmltouchdowns) ? game.gmltouchdowns : 0,
       snaps: game.gmlsnaps ?? null, possession: game.gmlpossession ?? null,
-      drive_direction: game.gmldrivedir ?? 1
+      drive_direction: game.gmldrivedir ?? null
     }
   };
 }"""
 
 
 class SharedAgent:
+    def __init__(self, version="v2"):
+        self.prefix = "v3/" if version == "v3" else ""
+
     def request(self, path, payload=None):
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         request = Request("http://127.0.0.1:8000/api/agent/" + path, data=data,
@@ -107,23 +117,41 @@ class SharedAgent:
             raise RuntimeError(f"Shared trainer unavailable: {error}") from error
 
     def choose_action(self, state):
-        return self.request("action", {"state": state})["action"]
+        return self.request(self.prefix + "action", {"state": state})["action"]
 
     def remember_episode(self, transitions, reward, yards=None):
-        return self.request("episode", {"reward": reward, "yards_gained": yards, "transitions": [
-            {"state": item.state, "action": item.action, "next_state": item.next_state}
+        return self.request(self.prefix + "episode", {"reward": reward, "yards_gained": yards, "transitions": [
+            {"state": item.state, "action": item.action, "reward": item.reward, "next_state": item.next_state}
             for item in transitions]})
 
     def status(self):
-        return self.request("status")
+        return self.request(self.prefix + "status")
 
 
 class GameControl:
-    def __init__(self, page, instance="default"):
+    def __init__(self, page, instance="default", evaluation=None, evaluation_model=None, agent_version="v2"):
         self.page = page
-        self.agent = SharedAgent()
+        self.agent_version = agent_version
+        self.agent = SharedAgent(agent_version)
         self.agent_enabled = True
+        self.evaluation = evaluation
+        self.evaluation_complete = False
+        self.evaluation_plays = []
+        self.evaluation_model = None
+        if evaluation == "ai":
+            checkpoint_path = evaluation_model or Path(__file__).resolve().parent / "models" / "running_dqn_v2.pt"
+            if not checkpoint_path.exists():
+                raise RuntimeError(f"Evaluation checkpoint not found: {checkpoint_path}")
+            checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+            self.agent_version = checkpoint.get("model_kind", "v2")
+            if self.agent_version not in ("v2", "v3"):
+                raise RuntimeError(f"Unsupported evaluation model: {self.agent_version}")
+            self.evaluation_model = QNetworkV3() if self.agent_version == "v3" else QNetwork()
+            self.evaluation_model.load_state_dict(checkpoint["model"])
+            self.evaluation_model.eval()
         self.agent_episode = None
+        self.previous_running_play = None
+        self.v3_start_confirmed = False
         self.held = set()
         self.last_drive_prompt = None
         self.drive_attempt_id = None
@@ -134,6 +162,9 @@ class GameControl:
         self.instruction_attempts = 0
         self.next_instruction_attempt = 0.0
         self.last_conversion_prompt = None
+        self.conversion_attempt_id = None
+        self.conversion_attempts = 0
+        self.next_conversion_attempt = 0.0
         self.period_attempt_key = None
         self.period_attempts = 0
         self.next_period_attempt = 0.0
@@ -141,6 +172,7 @@ class GameControl:
         self.ready_attempts = 0
         self.next_ready_attempt = 0.0
         self.startup_step = 0
+        self.startup_complete = False
         self.startup_next = None
         self.startup_after_reload = False
 
@@ -168,8 +200,12 @@ class GameControl:
             return False
         self.release_all()
         self.agent_episode = None
+        if self.evaluation:
+            self.evaluation_complete = True
+            return True
         self.page.reload(wait_until="domcontentloaded")
         self.startup_step = 0
+        self.startup_complete = False
         self.startup_next = None
         self.startup_after_reload = True
         self.period_attempt_key = None
@@ -178,16 +214,20 @@ class GameControl:
 
     def start_game_from_menu(self):
         """Advance the initial Continue and Play screens using bottom-right clicks."""
-        if self.startup_step >= 2:
+        if self.startup_complete:
             return False
         frame = self.game_frame()
-        in_match = frame.evaluate("""afterReload => Object.values(window.GetWithArray(105) || {})
-          .some(p => p && 'gmldown' in p && (afterReload
-            ? (p.gmlstate === 1 && p.gmlcomm_stage === 0 && p.gmlcomm_txt === 'GET READY!') ||
-              (p.gmlstate === 2 && Boolean(p.gmlrunning_play))
-            : (p.gmlstate === 1 || p.gmlstate === 2)))""", self.startup_after_reload)
+        in_match = frame.evaluate("""() => {
+          const get = id => Object.values(window.GetWithArray(id) || {}).filter(Boolean);
+          const game = get(105).find(p => 'gmldown' in p);
+          if (!game) return false;
+          const kickoff = game.gmlstate === 1 && game.gmlcomm_stage === 0 && game.gmlcomm_txt === 'GET READY!';
+          const period = game.gmlstate === 1 && game.gmlcomm_stage === 13;
+          const onField = game.gmlstate === 2 && get(108).some(p => p.gmlposition === 2);
+          return kickoff || period || onField;
+        }""")
         if in_match:
-            self.startup_step = 2
+            self.startup_complete = True
             return False
         now = time.monotonic()
         if self.startup_next is None:
@@ -201,8 +241,8 @@ class GameControl:
         self.page.mouse.click(box["x"] + box["width"] * 0.90,
                               box["y"] + box["height"] * 0.90, delay=70)
         self.startup_step += 1
-        self.startup_next = time.monotonic() + 2.0
-        print(f"Clicked startup {'Continue' if self.startup_step == 1 else 'Play'} position.")
+        self.startup_next = time.monotonic() + retry_delay(self.startup_step)
+        print(f"Clicked startup position (attempt {self.startup_step}).")
         return False
 
     def game_frame(self):
@@ -285,7 +325,7 @@ class GameControl:
             self.ready_play_key = key
             self.ready_attempts = 0
             self.next_ready_attempt = time.monotonic() + 0.5
-        if self.ready_attempts >= 3 or time.monotonic() < self.next_ready_attempt:
+        if time.monotonic() < self.next_ready_attempt:
             return False
         self.ready_attempts += 1
         try:
@@ -300,9 +340,9 @@ class GameControl:
             failure = "the running play did not start"
         except (Error, RuntimeError, ValueError) as error:
             failure = str(error)
-        self.next_ready_attempt = time.monotonic() + 0.5
-        if self.ready_attempts >= 3:
-            print(f"Could not start the running play after three attempts: {failure}. Start it manually.")
+        self.next_ready_attempt = time.monotonic() + retry_delay(self.ready_attempts)
+        if self.ready_attempts == 3:
+            print(f"Running play has not started: {failure}. Retrying with longer delays.")
         return False
 
     def _set_key(self, key, down):
@@ -351,26 +391,52 @@ class GameControl:
 
     def _finish_agent_episode(self, observation):
         episode = self.agent_episode
-        if episode is None or episode["start_down"] == 6:
+        if episode is None or episode["start_down"] in (6, 99):
             self.agent_episode = None
             return
         game = observation.get("game") or {}
         turnover = episode.get("turnover_type")
         yards = None
+        end_distance = game.get("distance_to_goal")
+        if turnover == "turnover_on_downs" and isinstance(end_distance, (int, float)):
+            end_distance = 100.0 - end_distance
         if turnover and turnover != "turnover_on_downs":
             reward = -turnover_penalty_for(turnover)
         else:
             try:
                 reward = reward_from_play(
-                    episode["start_distance"], game.get("distance_to_goal"),
+                    episode["start_distance"], end_distance,
                     episode["start_touchdowns"], int(game.get("touchdowns", 0)),
                 )
-                end_distance = 0.0 if int(game.get("touchdowns", 0)) > episode["start_touchdowns"] else game.get("distance_to_goal")
+                end_distance = 0.0 if int(game.get("touchdowns", 0)) > episode["start_touchdowns"] else end_distance
                 yards = yards_gained(episode["start_distance"], end_distance)
             except (TypeError, ValueError):
                 print("Running DQN skipped a play with unavailable yardage or touchdown data.")
                 self.agent_episode = None
                 return
+        if suspicious(yards):
+            print(f"Skipped suspicious yardage ({yards:.1f})." if self.evaluation else
+                  f"Running DQN skipped suspicious yardage ({yards:.1f}); review requested by the play tracker.")
+            self.agent_episode = None
+            return
+        if self.agent_version == "v3" and not self.evaluation:
+            if (not episode.get("dead_position_observed") or episode.get("progress_invalid") or
+                    len(episode.get("progress_actions", [])) != len(episode["transitions"])):
+                print("Running DQN v3 skipped play: missing final runner position or actions.")
+                self.agent_episode = None
+                return
+            try:
+                apply_progress_rewards(episode["progress_actions"], episode["progress_samples"],
+                                       episode["drive_direction"])
+            except ValueError as error:
+                print(f"Running DQN v3 skipped play: {error}")
+                self.agent_episode = None
+                return
+        if self.evaluation:
+            self.evaluation_plays.append({"yards_gained": yards, "reward": reward,
+                                          "turnover": turnover, "down": episode["start_down"]})
+            self.agent_episode = None
+            return
         if episode["transitions"]:
             self.agent.remember_episode(episode["transitions"], reward, yards)
         self.agent_episode = None
@@ -384,14 +450,33 @@ class GameControl:
         if not observation:
             return
         game = observation.get("game") or {}
+        running_now = game.get("running_play") is True
+        if running_now and self.previous_running_play is False:
+            self.v3_start_confirmed = True
+        elif not running_now:
+            self.v3_start_confirmed = False
+        self.previous_running_play = running_now
         episode = self.agent_episode
         if episode:
+            if self.agent_version == "v3" and not episode.get("dead_ball"):
+                runner = observation.get("runner") or {}
+                x, timestamp = runner.get("x"), observation.get("time_ms")
+                if isinstance(x, (int, float)) and isinstance(timestamp, (int, float)):
+                    episode["progress_samples"].append((timestamp, x))
+                    if game.get("ball_dead") is True:
+                        episode["dead_position_observed"] = True
             if observation.get("ball_holder_side") == "defense":
                 episode["turnover_type"] = "fumble"
             if game.get("ball_dead") is True:
                 episode["dead_ball"] = True
+                episode.setdefault("dead_ball_at", time.monotonic())
             if episode.get("dead_ball"):
-                changed_possession = game.get("possession") != episode["start_possession"]
+                if time.monotonic() - episode.setdefault("dead_ball_at", time.monotonic()) > RESULT_TIMEOUT_MS / 1000:
+                    print("Running DQN skipped a play because its result timed out.")
+                    self.agent_episode = None
+                    return
+                changed_possession = (game.get("possession") is not None and episode["start_possession"] is not None
+                                      and game["possession"] != episode["start_possession"])
                 changed_snaps = (game.get("snaps") is not None and episode["start_snaps"] is not None
                                  and game["snaps"] != episode["start_snaps"])
                 scored = int(game.get("touchdowns", 0)) > episode["start_touchdowns"]
@@ -405,35 +490,66 @@ class GameControl:
                 if changed_possession or changed_snaps:
                     self._finish_agent_episode(observation)
                     return
-        if not game.get("running_play") or game.get("ball_dead") is not False or not observation["runner"].get("has_ball"):
+        if not game.get("running_play") or game.get("ball_dead") is not False or not (observation.get("runner") or {}).get("has_ball"):
             return
         if self.agent_episode is None:
+            if self.agent_version == "v3" and not self.evaluation and (not self.v3_start_confirmed or game.get("down") not in (1, 2, 3, 4) or game.get("drive_direction") not in (-1, 1)):
+                return
             self.agent_episode = {
                 "start_distance": game.get("distance_to_goal"),
                 "start_touchdowns": int(game.get("touchdowns", 0)),
                 "start_down": game.get("down"), "start_possession": game.get("possession"),
                 "start_snaps": game.get("snaps"), "transitions": [], "dead_ball": False,
                 "turnover_type": None,
+                "drive_direction": game.get("drive_direction"), "progress_samples": [],
+                "progress_actions": [], "dead_position_observed": False, "progress_invalid": False,
             }
-        state = encode_state(observation)
-        action_index = self.agent.choose_action(state)
+        state = encode_state_v3(observation) if self.agent_version == "v3" else encode_state(observation)
+        if self.evaluation == "straight":
+            action_index = 0
+        elif self.evaluation == "ai":
+            with torch.no_grad():
+                action_index = int(self.evaluation_model(torch.tensor([state], dtype=torch.float32)).argmax().item())
+        else:
+            action_index = self.agent.choose_action(state)
         action = ACTIONS[action_index]
+        action_observation = observation
+        if self.agent_version == "v3" and not self.evaluation:
+            action_observation = self.running_observation()
+            current_game = (action_observation or {}).get("game") or {}
+            current_runner = (action_observation or {}).get("runner") or {}
+            if current_game.get("ball_dead") is not False or not current_runner.get("has_ball"):
+                return
         if action == "wait":
-            self.game_frame().evaluate("() => window.RetroBowlTelemetry?.noteAction?.('wait', null, 'model_v2')")
+            self.game_frame().evaluate("source => window.RetroBowlTelemetry?.noteAction?.('wait', null, source)", f"model_{self.agent_version}")
             time.sleep(0.15)
         else:
-            self.tap(action, source="model_v2")
+            self.tap(action, source=f"model_{self.agent_version}")
         next_observation = self.running_observation()
         if next_observation:
-            self.agent_episode["transitions"].append(Transition(
+            transition = Transition(
                 state=state, action=action_index, reward=0.0,
-                next_state=encode_state(next_observation), done=False,
-            ))
+                next_state=encode_state_v3(next_observation) if self.agent_version == "v3" else encode_state(next_observation), done=False,
+            )
+            self.agent_episode["transitions"].append(transition)
+            if self.agent_version == "v3":
+                timestamp, start_x = action_observation.get("time_ms"), (action_observation.get("runner") or {}).get("x")
+                next_time, next_x = next_observation.get("time_ms"), (next_observation.get("runner") or {}).get("x")
+                if isinstance(timestamp, (int, float)) and isinstance(start_x, (int, float)):
+                    self.agent_episode["progress_actions"].append((transition, timestamp, start_x))
+                    self.agent_episode["progress_samples"].append((timestamp, start_x))
+                if isinstance(next_time, (int, float)) and isinstance(next_x, (int, float)):
+                    self.agent_episode["progress_samples"].append((next_time, next_x))
+                    if (next_observation.get("game") or {}).get("ball_dead") is True:
+                        self.agent_episode["dead_position_observed"] = True
+                else:
+                    self.agent_episode["progress_invalid"] = True
             if next_observation.get("ball_holder_side") == "defense":
                 self.agent_episode["turnover_type"] = "fumble"
             next_game = next_observation.get("game") or {}
             if next_game.get("ball_dead") is True:
                 self.agent_episode["dead_ball"] = True
+                self.agent_episode.setdefault("dead_ball_at", time.monotonic())
 
     def continue_drive(self):
         """Select the observed play option on punt or field-goal prompts."""
@@ -460,7 +576,7 @@ class GameControl:
             self.drive_attempt_id = prompt["id"]
             self.drive_attempts = 0
             self.next_drive_attempt = time.monotonic() + 0.5
-        if self.drive_attempts >= 3 or time.monotonic() < self.next_drive_attempt:
+        if time.monotonic() < self.next_drive_attempt:
             return False
         box = frame.locator("canvas").first.bounding_box()
         if box is None:
@@ -477,9 +593,9 @@ class GameControl:
         if not still_visible:
             self.last_drive_prompt = prompt["id"]
             return True
-        self.next_drive_attempt = time.monotonic() + 0.5
-        if self.drive_attempts >= 3:
-            print("Play-choice prompt is still visible after three clicks; choose the down manually.")
+        self.next_drive_attempt = time.monotonic() + retry_delay(self.drive_attempts)
+        if self.drive_attempts == 3:
+            print("Play-choice prompt is still visible; retrying with longer delays.")
         return False
 
     def continue_throw_instruction(self):
@@ -502,7 +618,7 @@ class GameControl:
             self.instruction_attempt_id = prompt["id"]
             self.instruction_attempts = 0
             self.next_instruction_attempt = time.monotonic() + 0.5
-        if self.instruction_attempts >= 3 or time.monotonic() < self.next_instruction_attempt:
+        if time.monotonic() < self.next_instruction_attempt:
             return False
         box = frame.locator("canvas").first.bounding_box()
         if box is None:
@@ -519,9 +635,9 @@ class GameControl:
         if not still_visible:
             self.last_instruction_prompt = prompt["id"]
             return True
-        self.next_instruction_attempt = time.monotonic() + 1.0
-        if self.instruction_attempts >= 3:
-            print("Bullet-throw instruction is still visible after three clicks; dismiss it manually.")
+        self.next_instruction_attempt = time.monotonic() + retry_delay(self.instruction_attempts)
+        if self.instruction_attempts == 3:
+            print("Bullet-throw instruction is still visible; retrying with longer delays.")
         return False
 
     def choose_two_point_conversion(self):
@@ -536,8 +652,16 @@ class GameControl:
         }""")
         if prompt is None:
             self.last_conversion_prompt = None
+            self.conversion_attempt_id = None
+            self.conversion_attempts = 0
             return False
         if prompt["id"] == self.last_conversion_prompt:
+            return False
+        if prompt["id"] != self.conversion_attempt_id:
+            self.conversion_attempt_id = prompt["id"]
+            self.conversion_attempts = 0
+            self.next_conversion_attempt = time.monotonic() + 0.5
+        if time.monotonic() < self.next_conversion_attempt:
             return False
         box = frame.locator("canvas").first.bounding_box()
         if box is None:
@@ -545,8 +669,20 @@ class GameControl:
         # The 2 pt button occupies the same right-hand position as Punt in the observed layout.
         self.page.mouse.click(box["x"] + box["width"] * (807.2 / 1280),
                               box["y"] + box["height"] * (640 / 720), delay=70)
-        self.last_conversion_prompt = prompt["id"]
-        return True
+        self.conversion_attempts += 1
+        self.page.wait_for_timeout(300)
+        still_visible = frame.evaluate("""id => {
+          const get = n => Object.values(window.GetWithArray(n) || {}).filter(Boolean);
+          return get(80).some(p => p.gmltext === '1 or 2 point conversion?') &&
+            get(34).some(p => p.id === id && p.gmltext === '2 pt');
+        }""", prompt["id"])
+        if not still_visible:
+            self.last_conversion_prompt = prompt["id"]
+            return True
+        self.next_conversion_attempt = time.monotonic() + retry_delay(self.conversion_attempts)
+        if self.conversion_attempts == 3:
+            print("Conversion prompt is still visible; retrying with longer delays.")
+        return False
 
     def continue_period_screen(self):
         """Continue observed kickoff, quarter, halftime, and game-over screens."""
@@ -572,7 +708,7 @@ class GameControl:
             self.period_attempt_key = key
             self.period_attempts = 0
             self.next_period_attempt = time.monotonic() + 0.5
-        if self.period_attempts >= 3 or time.monotonic() < self.next_period_attempt:
+        if time.monotonic() < self.next_period_attempt:
             return False
         box = frame.locator("canvas").first.bounding_box()
         if box is None:
@@ -588,16 +724,22 @@ class GameControl:
         }""", {"message": prompt["message"], "stage": prompt["stage"]})
         if not still_visible:
             return True
-        self.next_period_attempt = time.monotonic() + 0.5
-        if self.period_attempts >= 3:
-            print(f"{prompt['message']} screen is still visible after three clicks; continue manually.")
+        self.next_period_attempt = time.monotonic() + retry_delay(self.period_attempts)
+        if self.period_attempts == 3:
+            print(f"{prompt['message']} screen is still visible; retrying with longer delays.")
         return False
 
 
 def main():
     parser = argparse.ArgumentParser(description="Run a Retro Bowl controller instance.")
     parser.add_argument("--instance", default="default", help="Unique instance name (letters, numbers, hyphens or underscores).")
+    parser.add_argument("--agent", choices=("v2", "v3"), default="v2", help="Training model version (default: v2).")
+    parser.add_argument("--evaluation", choices=("ai", "straight"), help="Evaluate one game without training.")
+    parser.add_argument("--evaluation-output", type=Path, help="Save one game's evaluation result as JSON.")
+    parser.add_argument("--evaluation-model", type=Path, help="Frozen checkpoint for AI evaluation.")
     args = parser.parse_args()
+    if args.evaluation and not args.evaluation_output:
+        parser.error("--evaluation requires --evaluation-output")
     import re
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", args.instance):
         parser.error("Instance name must contain only letters, numbers, hyphens or underscores (maximum 40 characters).")
@@ -619,7 +761,7 @@ def main():
         # Separate profile: never point Playwright at the user's normal Chrome profile.
         context = playwright.chromium.launch_persistent_context(str(profile), channel="chrome", headless=False)
         page = context.pages[0] if context.pages else context.new_page()
-        control = GameControl(page, args.instance)
+        control = GameControl(page, args.instance, args.evaluation, args.evaluation_model, args.agent)
         try:
             # Fulfil a local bootstrap page on the game's origin so localStorage
             # is populated before any game scripts have a chance to run.
@@ -630,15 +772,17 @@ def main():
             page.unroute(BOOTSTRAP_URL)
             print(f"Instance {args.instance}: loaded {SAVE_FILE.name} into {SAVE_KEY} in its Playwright profile.")
             print(f"Loaded {OPTIONS_FILE.name} into {OPTIONS_KEY}.")
-            context.add_init_script(script=(
+            if not args.evaluation:
+                context.add_init_script(script=(
                 "if (location.hostname === 'game316009.konggames.com' && "
                 "location.pathname === '/gamez/0031/6009/live/index.html') {\n"
+                + "window.__retroBowlModelVersion = " + json.dumps(args.agent) + ";\n"
                 + inject_source + "\n}"
-            ))
-            print("Telemetry will start automatically when the game loads.")
+                ))
+                print("Telemetry will start automatically when the game loads.")
             page.goto(GAME_URL, wait_until="domcontentloaded")
             print("Start a match in the opened Chrome window. This profile has separate saves.")
-            print("Running DQN enabled using the shared server model. Use `ai stop` for manual control; `ai status` shows progress.")
+            print(f"Running DQN {control.agent_version} enabled. Use `ai stop` for manual control; `ai status` shows progress.")
             print("Commands: click rb, tap <w|a|s|d>, ai start, ai stop, ai status, status, quit")
             commands = Queue()
 
@@ -678,6 +822,8 @@ def main():
                             if detail != "Game frame not found. Start a game and wait for it to load." and handler_errors.get(name) != detail:
                                 print(f"{name} handler failed: {detail}")
                                 handler_errors[name] = detail
+                    if control.evaluation_complete:
+                        break
                     if control.agent_enabled:
                         try:
                             control.agent_step()
@@ -713,6 +859,11 @@ def main():
                 except (Error, RuntimeError, ValueError) as error:
                     print("Control failed:", error)
         finally:
+            if args.evaluation:
+                args.evaluation_output.parent.mkdir(parents=True, exist_ok=True)
+                args.evaluation_output.write_text(json.dumps({"instance": args.instance,
+                    "mode": args.evaluation, "completed": control.evaluation_complete,
+                    "plays": control.evaluation_plays}, indent=2), encoding="utf-8")
             try:
                 control.release_all()
             except Error:

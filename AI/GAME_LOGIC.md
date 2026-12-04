@@ -13,6 +13,12 @@ The same prompt contains a `Punt` button. One observed punt click was at
 `(807.2, 640)` on a `1280 × 720` canvas. The current policy chooses fourth
 down instead of punting.
 
+On an observed turnover on downs, `gmlscrimmage` stayed unchanged at the dead
+ball, then updated when possession changed about 3.35 seconds later. At that
+point the spot was in the new team's perspective. Convert the new distance to
+the original offense's goal with `100 - distance_to_goal` before calculating
+yards gained.
+
 ## Bullet-throw instruction
 
 The `BULLET THROW!` notification has a `Continue` button. The controller

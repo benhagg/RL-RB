@@ -8,6 +8,8 @@ from pathlib import Path
 
 from reward import play_reward, turnover_penalty_for
 from running_dqn import ACTIONS, Transition, encode_state
+from yardage_review import RESULT_TIMEOUT_MS, suspicious
+from model_version import model_for_play
 
 
 ACTION_DURATION_MS = 150.0
@@ -20,12 +22,26 @@ def _number(value):
 
 
 def _play_reward(play):
+    if model_for_play(play) != "v2":
+        return None
+    if play.get("start_down") == 99:
+        return None
+    if (_number(play.get("result_t")) and _number(play.get("dead_ball_t"))
+            and play["result_t"] - play["dead_ball_t"] > RESULT_TIMEOUT_MS):
+        return None
     turnover = play.get("turnover") or {}
     kind = turnover.get("type")
     if kind in ("fumble", "interception"):
+        if suspicious(play.get("reported_yards_gained", play.get("yards_gained"))):
+            return None
         return -turnover_penalty_for(kind)
     yards = play.get("yards_gained")
+    if kind == "turnover_on_downs" and play.get("yardage_reference") != "starting_offense":
+        start, end = play.get("start_distance_to_goal"), play.get("end_distance_to_goal")
+        yards = start - (100.0 - end) if _number(start) and _number(end) else None
     if not _number(yards):
+        return None
+    if suspicious(yards):
         return None
     touchdowns = play.get("touchdowns")
     if not _number(touchdowns):
@@ -99,7 +115,7 @@ def build_offline_replay(frames_path: Path, plays_path: Path, output_path: Path)
     frames_path, plays_path, output_path = map(Path, (frames_path, plays_path, output_path))
     metadata_path = output_path.with_suffix(output_path.suffix + ".meta.json")
     signatures = {"frames": _signature(frames_path), "plays": _signature(plays_path),
-                  "reward_version": "yards_minus_three_v1"}
+                  "reward_version": "v2_only_yards_minus_2_5_exclude_below_minus_five_timeout8s_v8"}
     if output_path.exists() and metadata_path.exists():
         try:
             metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
