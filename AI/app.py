@@ -321,7 +321,10 @@ async def download_plays():
 def play_yardage(model: Literal["v2", "v3", "all"] = "all"):
     """Return recorded plays with known yardage in completion order."""
     points = deque(maxlen=500)
+    recent_runs = deque(maxlen=500)
     total = 0
+    yardage_sum = 0.0
+    known_count = 0
     if PLAY_FILE.exists():
         with PLAY_FILE.open("r", encoding="utf-8") as handle:
             for line in handle:
@@ -336,6 +339,7 @@ def play_yardage(model: Literal["v2", "v3", "all"] = "all"):
                 total += 1
                 if (isinstance(play.get("result_t"), (int, float)) and isinstance(play.get("dead_ball_t"), (int, float))
                         and play["result_t"] - play["dead_ball_t"] > RESULT_TIMEOUT_MS):
+                    recent_runs.append(None)
                     continue
                 yards = play.get("yards_gained")
                 if ((play.get("turnover") or {}).get("type") == "turnover_on_downs"
@@ -343,9 +347,21 @@ def play_yardage(model: Literal["v2", "v3", "all"] = "all"):
                     start, end = play.get("start_distance_to_goal"), play.get("end_distance_to_goal")
                     yards = start - (100.0 - end) if isinstance(start, (int, float)) and isinstance(end, (int, float)) else None
                 if isinstance(yards, bool) or not isinstance(yards, (int, float)) or not math.isfinite(yards):
+                    recent_runs.append(None)
                     continue
+                recent_runs.append(yards)
+                yardage_sum += yards
+                known_count += 1
                 points.append({"play": total, "yards": yards})
-    return {"total": total, "plays": list(points)}
+    averages = {"all": {"average": yardage_sum / known_count if known_count else None,
+                         "known": known_count, "runs": total}}
+    recent = list(recent_runs)
+    for length in (50, 100, 500):
+        window = recent[-length:]
+        values = [v for v in window if v is not None]
+        averages[str(length)] = {"average": sum(values) / len(values) if values else None,
+                                 "known": len(values), "runs": len(window)}
+    return {"total": total, "plays": list(points), "averages": averages}
 
 
 @app.get("/api/action-yardage")

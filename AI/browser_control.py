@@ -171,6 +171,7 @@ class GameControl:
         self.ready_play_key = None
         self.ready_attempts = 0
         self.next_ready_attempt = 0.0
+        self.next_opponent_advance = 0.0
         self.startup_step = 0
         self.startup_complete = False
         self.startup_next = None
@@ -253,6 +254,31 @@ class GameControl:
             except Error:
                 continue
         raise RuntimeError("Game frame not found. Start a game and wait for it to load.")
+
+    def advance_opponent_possession(self):
+        """Click the center periodically while the other team has possession."""
+        if time.monotonic() < self.next_opponent_advance:
+            return False
+        frame = self.game_frame()
+        opponent_has_ball = frame.evaluate("""() => {
+          const game = Object.values(window.GetWithArray(105) || {})
+            .find(p => p && 'gmldown' in p);
+          if (!game || ![1, 2].includes(game.gmlstate) || game.gmlis_paused === true) return false;
+          const possession = game.gmlpossession, human = game.gmlhuman_team;
+          return ['boolean', 'number'].includes(typeof possession) &&
+            ['boolean', 'number'].includes(typeof human) &&
+            [0, 1].includes(Number(possession)) && [0, 1].includes(Number(human)) &&
+            Number(possession) !== Number(human);
+        }""")
+        if not opponent_has_ball:
+            return False
+        box = frame.locator("canvas").first.bounding_box()
+        if box is None:
+            raise RuntimeError("The game canvas is not visible.")
+        self.next_opponent_advance = time.monotonic() + 0.2
+        self.page.mouse.click(box["x"] + box["width"] / 2,
+                              box["y"] + box["height"] / 2, delay=70)
+        return False
 
     def screen_status(self):
         frame = self.game_frame()
@@ -810,6 +836,7 @@ def main():
                         ("instruction", control.continue_throw_instruction, "Dismissed bullet-throw instruction."),
                         ("conversion", control.choose_two_point_conversion, "Selected two-point conversion."),
                         ("period screen", control.continue_period_screen, "Continued period screen."),
+                        ("opponent possession", control.advance_opponent_possession, None),
                         ("running play", control.start_ready_run, None),
                     )
                     for name, handler, message in handlers:
