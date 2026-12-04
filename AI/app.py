@@ -37,6 +37,8 @@ received_count = 0
 latest_frame: Any = None
 game_streams: list[WebSocket] = []
 display_stream: WebSocket | None = None
+action_stats_lock = threading.Lock()
+action_stats_cache = {"at": 0.0, "data": None}
 trainer_lock = threading.Lock()
 trainer = None
 
@@ -201,25 +203,128 @@ async def download_plays():
 
 @app.get("/api/play-yardage")
 def play_yardage():
-    """Return DQN play outcomes linked to training, preserving play counts."""
+    """Return recorded plays with known yardage in completion order."""
     points = deque(maxlen=500)
     total = 0
-    chart_file = DATA_DIR / "running_training_plays.jsonl"
-    if chart_file.exists():
-        with chart_file.open("r", encoding="utf-8") as handle:
+    if PLAY_FILE.exists():
+        with PLAY_FILE.open("r", encoding="utf-8") as handle:
             for line in handle:
                 try:
                     play = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                number, yards = play.get("play"), play.get("yards")
-                if not isinstance(number, int) or isinstance(number, bool):
+                if play.get("status") != "complete":
                     continue
-                total = max(total, number)
+                total += 1
+                if (isinstance(play.get("result_t"), (int, float)) and isinstance(play.get("dead_ball_t"), (int, float))
+                        and play["result_t"] - play["dead_ball_t"] > 20000):
+                    continue
+                yards = play.get("yards_gained")
+                if ((play.get("turnover") or {}).get("type") == "turnover_on_downs"
+                        and play.get("yardage_reference") != "starting_offense"):
+                    start, end = play.get("start_distance_to_goal"), play.get("end_distance_to_goal")
+                    yards = start - (100.0 - end) if isinstance(start, (int, float)) and isinstance(end, (int, float)) else None
                 if isinstance(yards, bool) or not isinstance(yards, (int, float)) or not math.isfinite(yards):
                     continue
-                points.append({"play": number, "yards": yards})
+                points.append({"play": total, "yards": yards})
     return {"total": total, "plays": list(points)}
+
+
+@app.get("/api/action-yardage")
+def action_yardage():
+    """Compare play yardage by action, using linked telemetry events."""
+    with action_stats_lock:
+        now = time.monotonic()
+        if action_stats_cache["data"] is not None and now - action_stats_cache["at"] < 60:
+            return action_stats_cache["data"]
+        plays = {}
+        if PLAY_FILE.exists():
+            with PLAY_FILE.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    try:
+                        p = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if p.get("status") != "complete" or not p.get("play_id"):
+                        continue
+                    dead, result = p.get("dead_ball_t"), p.get("result_t")
+                    if isinstance(dead, (int, float)) and isinstance(result, (int, float)) and result - dead > 20000:
+                        continue
+                    yards = p.get("yards_gained")
+                    if (p.get("turnover") or {}).get("type") == "turnover_on_downs" and p.get("yardage_reference") != "starting_offense":
+                        start, end = p.get("start_distance_to_goal"), p.get("end_distance_to_goal")
+                        yards = start - (100.0 - end) if isinstance(start, (int, float)) and isinstance(end, (int, float)) else None
+                    if isinstance(yards, (int, float)) and not isinstance(yards, bool) and math.isfinite(yards):
+                        plays[p["play_id"]] = yards
+        cache_path = DATA_DIR / "action_yardage_cache.json"
+        try:
+            frame_info = DATA_FILE.stat()
+            identity = [frame_info.st_dev, frame_info.st_ino]
+        except FileNotFoundError:
+            frame_info, identity = None, None
+        cached = action_stats_cache.get("frames")
+        if cached is None:
+            try:
+                cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                cached = None
+        if (not isinstance(cached, dict) or cached.get("version") != 1 or
+                cached.get("identity") != identity or not isinstance(cached.get("offset"), int) or
+                (frame_info and cached["offset"] > frame_info.st_size)):
+            cached = {"version": 1, "identity": identity, "offset": 0, "observed": {}}
+        observed = cached["observed"]
+        if frame_info:
+            with DATA_FILE.open("rb") as handle:
+                handle.seek(cached["offset"])
+                while True:
+                    position = handle.tell()
+                    line = handle.readline()
+                    if not line:
+                        break
+                    if not line.endswith(b"\n"):
+                        handle.seek(position)
+                        break
+                    try:
+                        frame = json.loads(line)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    pid = frame.get("play_id")
+                    if not isinstance(pid, str):
+                        continue
+                    entry = observed.setdefault(pid, {"actions": [], "model": False})
+                    actions = set(entry["actions"])
+                    for event in (frame.get("inputs") or {}).get("events", []):
+                        if not isinstance(event, dict):
+                            continue
+                        if event.get("type") == "key_down" and event.get("key") in ("KeyW", "KeyA", "KeyS", "KeyD"):
+                            actions.add(event["key"][-1].lower())
+                        if event.get("type") == "action":
+                            if event.get("source") in ("model", "model_v2"):
+                                entry["model"] = True
+                            if event.get("action") == "wait" and event.get("source") in ("model", "model_v2"):
+                                actions.add("wait")
+                            elif event.get("action") == "tap" and event.get("key") in ("w", "a", "s", "d"):
+                                actions.add(event["key"])
+                    entry["actions"] = sorted(actions)
+                cached["offset"] = handle.tell()
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            temporary = cache_path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(cached, separators=(",", ":")), encoding="utf-8")
+            temporary.replace(cache_path)
+        action_stats_cache["frames"] = cached
+        observed = {pid: info for pid, info in observed.items() if pid in plays}
+        comparisons = []
+        for action in ("w", "a", "s", "d", "wait"):
+            # Wait is only explicitly logged for model actions, so exclude human-only plays.
+            eligible = [(plays[pid], info) for pid, info in observed.items() if action != "wait" or info["model"]]
+            yes = [yards for yards, info in eligible if action in info["actions"]]
+            no = [yards for yards, info in eligible if action not in info["actions"]]
+            comparisons.append({"action": action, "with_count": len(yes), "without_count": len(no),
+                "with_mean": sum(yes) / len(yes) if yes else None,
+                "without_mean": sum(no) / len(no) if no else None})
+        data = {"comparisons": comparisons, "matched_plays": len(observed)}
+        action_stats_cache.update(at=time.monotonic(), data=data)
+        return data
 
 
 @app.get("/api/frames")
