@@ -84,13 +84,32 @@ and end-of-half field-goal prompts.
 It also attempts to click the running back when the observed pre-play conditions
 indicate your offense is ready. The running agent stays enabled until `ai stop`.
 
-For parallel games, keep one dashboard server running and launch each controller
-in a separate terminal with a unique name, for example `python browser_control.py
---instance one` and `python browser_control.py --instance two`. Each has its
-own browser profile. All instances send actions and play experiences to the
-server's single model and replay buffer. The server records all instances in the
-shared frame and play logs. Each launch loads the same `savedata.ini` into its
-profile. Run one Uvicorn worker so there is only one trainer.
+## Multiple instances
+
+Start the dashboard server with one Uvicorn worker, then run this in another
+PowerShell terminal from the `AI` folder to start five instances:
+
+```powershell
+$controllers = 1..5 | ForEach-Object {
+    $start = [System.Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = (Get-Command python).Source
+    $start.Arguments = "browser_control.py --instance game$_"
+    $start.WorkingDirectory = (Get-Location).Path
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $true
+    $start.CreateNoWindow = $true
+    [System.Diagnostics.Process]::Start($start)
+}
+```
+
+To stop all five controllers from the same terminal:
+
+```powershell
+$controllers | ForEach-Object { $_.StandardInput.WriteLine("quit") }
+```
+
+Each instance has its own browser profile and loads `savedata.ini`. They all
+train the server's shared model and record to the shared logs.
 
 ## Scratch tools
 

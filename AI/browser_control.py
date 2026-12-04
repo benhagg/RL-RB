@@ -9,7 +9,7 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from playwright.sync_api import Error, sync_playwright
-from reward import reward_from_play, turnover_penalty_for
+from reward import reward_from_play, turnover_penalty_for, yards_gained
 from running_dqn import ACTIONS, Transition, encode_state
 
 PROFILE = Path(__file__).resolve().parent / "chrome_control_profile"
@@ -109,8 +109,8 @@ class SharedAgent:
     def choose_action(self, state):
         return self.request("action", {"state": state})["action"]
 
-    def remember_episode(self, transitions, reward):
-        return self.request("episode", {"reward": reward, "transitions": [
+    def remember_episode(self, transitions, reward, yards=None):
+        return self.request("episode", {"reward": reward, "yards_gained": yards, "transitions": [
             {"state": item.state, "action": item.action, "next_state": item.next_state}
             for item in transitions]})
 
@@ -356,6 +356,7 @@ class GameControl:
             return
         game = observation.get("game") or {}
         turnover = episode.get("turnover_type")
+        yards = None
         if turnover and turnover != "turnover_on_downs":
             reward = -turnover_penalty_for(turnover)
         else:
@@ -364,12 +365,14 @@ class GameControl:
                     episode["start_distance"], game.get("distance_to_goal"),
                     episode["start_touchdowns"], int(game.get("touchdowns", 0)),
                 )
+                end_distance = 0.0 if int(game.get("touchdowns", 0)) > episode["start_touchdowns"] else game.get("distance_to_goal")
+                yards = yards_gained(episode["start_distance"], end_distance)
             except (TypeError, ValueError):
                 print("Running DQN skipped a play with unavailable yardage or touchdown data.")
                 self.agent_episode = None
                 return
         if episode["transitions"]:
-            self.agent.remember_episode(episode["transitions"], reward)
+            self.agent.remember_episode(episode["transitions"], reward, yards)
         self.agent_episode = None
         if episode["transitions"]:
             print(f"Running DQN learned from {len(episode['transitions'])} actions; reward={reward:.1f}.")

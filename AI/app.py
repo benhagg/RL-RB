@@ -65,6 +65,7 @@ class EpisodeTransition(BaseModel):
 class EpisodeRequest(BaseModel):
     transitions: list[EpisodeTransition] = Field(min_length=1, max_length=1000)
     reward: float
+    yards_gained: float | None = None
 
 
 def sync_roster():
@@ -149,6 +150,9 @@ def shared_agent_episode(request: EpisodeRequest):
                                   next_state=t.next_state, done=False)
                        for t in request.transitions]
         updates = agent.remember_episode(transitions, request.reward)
+        chart_file = DATA_DIR / "running_training_plays.jsonl"
+        with chart_file.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps({"play": agent.online_plays, "yards": request.yards_gained}, allow_nan=False) + "\n")
         return {"updates": updates, **trainer_status(agent)}
 
 
@@ -197,21 +201,24 @@ async def download_plays():
 
 @app.get("/api/play-yardage")
 def play_yardage():
-    """Return the latest 500 completed plays with known yardage."""
+    """Return DQN play outcomes linked to training, preserving play counts."""
     points = deque(maxlen=500)
     total = 0
-    if PLAY_FILE.exists():
-        with PLAY_FILE.open("r", encoding="utf-8") as handle:
+    chart_file = DATA_DIR / "running_training_plays.jsonl"
+    if chart_file.exists():
+        with chart_file.open("r", encoding="utf-8") as handle:
             for line in handle:
                 try:
                     play = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                yards = play.get("yards_gained")
-                if play.get("status") != "complete" or isinstance(yards, bool) or not isinstance(yards, (int, float)) or not math.isfinite(yards):
+                number, yards = play.get("play"), play.get("yards")
+                if not isinstance(number, int) or isinstance(number, bool):
                     continue
-                total += 1
-                points.append({"play": total, "yards": yards})
+                total = max(total, number)
+                if isinstance(yards, bool) or not isinstance(yards, (int, float)) or not math.isfinite(yards):
+                    continue
+                points.append({"play": number, "yards": yards})
     return {"total": total, "plays": list(points)}
 
 
